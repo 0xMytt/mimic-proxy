@@ -1,0 +1,44 @@
+/target
+
+# 编译产物
+*.o
+*.pdb
+*.a
+*.lib
+
+# Rust 测试和性能测试文件
+bench_performance.*
+test_*.rs
+test_*.o
+test_*.pdb
+
+# 备份和临时文件
+bak/
+*.bak
+*-bak.*
+backup-*.ps1
+Demo-bak.txt
+Memo.txt
+Demo.txt
+test-*.txt
+
+# 参考实现（第三方代码，不应该提交）
+Reference-implementation/
+
+# 证书和敏感文件
+*.crt
+*.pem
+*.key
+
+# IDE 和编辑器配置
+.claude/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 操作系统文件
+.DS_Store
+Thumbs.db
+

@@ -1,0 +1,16 @@
+[package]
+name = "tree-sitter-http"
+version = "0.1.0"
+edition = "2021"
+build = "bindings/rust/build.rs"
+description = "HTTP grammar for tree-sitter (wrapped from rest-nvim/tree-sitter-http)"
+
+[lib]
+name = "tree_sitter_http"
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.1"
