@@ -1,0 +1,11 @@
+POST /api/users HTTP/1.1
+Host: example.com
+Content-Type: application/xml
+Content-Length: 118
+
+<?xml version="1.0" encoding="UTF-8"?>
+<user>
+  <name>Alice</name>
+  <email>alice@example.com</email>
+  <age>30</age>
+</user>
