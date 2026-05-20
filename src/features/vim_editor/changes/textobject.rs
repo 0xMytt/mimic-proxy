@@ -1,5 +1,5 @@
 use super::chars::{categorize_char, CharCategory};
-use super::range::{line_len, offset_to_pos, pos_to_offset, Direction, Range};
+use super::range::{line_len, offset_to_pos, pos_to_offset, total_chars_with_newlines, Direction, Range};
 use super::surround;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -180,7 +180,7 @@ pub fn textobject_tag(
     textobject: TextObject,
 ) -> Range {
     let cursor_offset = range.cursor();
-    let total = content_len(content);
+    let total = total_chars_with_newlines(content);
 
     if total == 0 {
         return Range::point(0);
@@ -327,8 +327,8 @@ fn byte_offset_to_char_offset(source: &str, byte_offset: usize) -> usize {
 
 /// 成对符号文本对象
 
-fn content_char(content: &[String], offset: usize) -> Option<char> {
-    let total = content_len(content);
+pub fn content_char(content: &[String], offset: usize) -> Option<char> {
+    let total = total_chars_with_newlines(content);
     if offset >= total {
         return None;
     }
@@ -348,10 +348,6 @@ fn content_char(content: &[String], offset: usize) -> Option<char> {
     None
 }
 
-fn content_len(content: &[String]) -> usize {
-    content.iter().map(|l| l.chars().count()).sum()
-}
-
 /// 从 pos 开始按 direction 搜索单词边界
 fn find_word_boundary(
     content: &[String],
@@ -359,7 +355,14 @@ fn find_word_boundary(
     direction: Direction,
     long: bool,
 ) -> usize {
-    let total = content_len(content);
+    let total = total_chars_with_newlines(content);
+
+    // 调试：输出查找参数
+    let (row, col) = offset_to_pos(content, pos);
+    if let Some(line) = content.get(row) {
+        tracing::debug!("find_word_boundary: row={}, col={}, pos={}, direction={:?}, long={}",
+            row, col, pos, direction, long);
+    }
 
     let prev_category = match direction {
         Direction::Forward if pos == 0 => CharCategory::Whitespace,
@@ -424,7 +427,7 @@ pub fn textobject_word(
     long: bool,
 ) -> Range {
     let pos = range.cursor();
-    let total = content_len(content);
+    let total = total_chars_with_newlines(content);
 
     if total == 0 {
         return Range::point(0);
@@ -445,16 +448,10 @@ pub fn textobject_word(
                 .unwrap_or(total);
             (ws_start, ws_end)
         }
-        // 光标在词上：用 find_word_boundary 找词边界，限制在当前行内
+        // 光标在词上：用 find_word_boundary 找词边界
         _ => {
-            let (row, _) = offset_to_pos(content, pos);
-            let line_start = pos_to_offset(content, row, 0);
-            let line_end = pos_to_offset(content, row, line_len(content, row));
-
-            let ws = find_word_boundary(content, pos, Direction::Backward, long)
-                .max(line_start);
-            let we = find_word_boundary(content, (pos + 1).min(total), Direction::Forward, long)
-                .min(line_end);
+            let ws = find_word_boundary(content, pos, Direction::Backward, long);
+            let we = find_word_boundary(content, (pos + 1).min(total), Direction::Forward, long);
             (ws, we)
         }
     };
@@ -554,7 +551,7 @@ mod tests {
 </div>"#;
 
         let content = create_test_editor(html);
-        let total = content_len(&content);
+        let total = total_chars_with_newlines(&content);
 
         // 测试光标在 "Hello World" 中间时的 it 操作
         let pos = html.find("Hello").unwrap() + 2; // "Hello" 中的某个位置

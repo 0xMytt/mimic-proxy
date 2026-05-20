@@ -6,17 +6,16 @@
 *.a
 *.lib
 
-# Rust 测试和性能测试文件
-bench_performance.*
-test_*.rs
-test_*.o
-test_*.pdb
+# Rust 测试和性能测试文件（仅根目录）
+/test_*.rs
+/test_*.o
+/test_*.pdb
 
 # 备份和临时文件
 bak/
 *.bak
 *-bak.*
-backup-*.ps1
+/backup-*.ps1
 Demo-bak.txt
 Memo.txt
 Demo.txt

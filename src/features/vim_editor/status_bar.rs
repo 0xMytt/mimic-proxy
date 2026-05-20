@@ -21,7 +21,7 @@ impl VimEditor {
 
     pub fn get_command_line(&self) -> String {
         if self.mode == VimMode::Command {
-            return format!("{}{}", self.command_prefix, self.command_buffer);
+            return self.line_input.display_text();
         }
         if !self.pending_keys.is_empty() {
             return self.pending_keys.clone();

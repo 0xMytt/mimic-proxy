@@ -5,7 +5,7 @@
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Paragraph, Wrap, Clear},
     Frame,
 };
 use crossterm::event::{KeyEvent, KeyCode, KeyModifiers};
@@ -425,6 +425,15 @@ impl View for DetailsView {
                                         .borders(Borders::ALL))
                                     .wrap(Wrap { trim: false });
                                 f.render_widget(paragraph, panel_area);
+
+                                // 渲染补全弹窗
+                                if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.request_editor) {
+                                    f.render_widget(Clear, popup_rect);
+                                    let popup_paragraph = Paragraph::new(popup_lines)
+                                        .block(THEME.popup_block())
+                                        .wrap(Wrap { trim: false });
+                                    f.render_widget(popup_paragraph, popup_rect);
+                                }
                             }
                             DisplayMode::Hex => {
                                 let title = format!(" Request [{}]{}", mode_str, title_suffix);
@@ -458,6 +467,17 @@ impl View for DetailsView {
                                         .borders(Borders::ALL))
                                     .wrap(Wrap { trim: false });
                                 f.render_widget(paragraph, panel_area);
+
+                                // 渲染补全弹窗
+                                if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.response_editor) {
+                                    f.render_widget(Clear, popup_rect);
+                                    let popup_paragraph = Paragraph::new(popup_lines)
+                                        .block(Block::default()
+                                            .borders(Borders::ALL)
+                                            .border_style(THEME.popup_border))
+                                        .wrap(Wrap { trim: false });
+                                    f.render_widget(popup_paragraph, popup_rect);
+                                }
                             }
                             DisplayMode::Hex => {
                                 let title = format!(" Response [{}]{}", mode_str, title_suffix);
@@ -511,6 +531,17 @@ impl View for DetailsView {
                                 .borders(Borders::ALL))
                             .wrap(Wrap { trim: false });
                         f.render_widget(paragraph, chunks[0]);
+
+                        // 渲染补全弹窗
+                        if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.request_editor) {
+                            f.render_widget(Clear, popup_rect);
+                            let popup_paragraph = Paragraph::new(popup_lines)
+                                .block(Block::default()
+                                    .borders(Borders::ALL)
+                                    .border_style(THEME.popup_border))
+                                .wrap(Wrap { trim: false });
+                            f.render_widget(popup_paragraph, popup_rect);
+                        }
                     }
                     DisplayMode::Hex => {
                         let title = format!(" Request [{}]{}", mode_str, title_suffix);
@@ -549,6 +580,17 @@ impl View for DetailsView {
                                 .borders(Borders::ALL))
                             .wrap(Wrap { trim: false });
                         f.render_widget(paragraph, chunks[1]);
+
+                        // 渲染补全弹窗
+                        if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.response_editor) {
+                            f.render_widget(Clear, popup_rect);
+                            let popup_paragraph = Paragraph::new(popup_lines)
+                                .block(Block::default()
+                                    .borders(Borders::ALL)
+                                    .border_style(THEME.popup_border))
+                                .wrap(Wrap { trim: false });
+                            f.render_widget(popup_paragraph, popup_rect);
+                        }
                     }
                     DisplayMode::Hex => {
                         let title = format!(" Response [{}]{}", mode_str, title_suffix);

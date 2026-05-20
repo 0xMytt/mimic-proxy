@@ -16,6 +16,8 @@ mod motion;
 mod command;
 mod status_bar;
 mod state_machine;
+mod completion;
+mod completion_data;
 pub mod jump_label;
 
 pub mod word_utils;
@@ -50,18 +52,12 @@ pub struct VimEditor {
     scroll_row: usize,
     /// 滚动列偏移
     scroll_col: usize,
-    /// 命令缓冲区
-    command_buffer: String,
-    /// 命令前缀（':' 或 '/'）
-    command_prefix: char,
+    /// 统一的单行输入状态
+    pub line_input: crate::shared::infrastructure::line_input::LineInput,
     /// 搜索结果匹配位置 (row, col_start, col_end)
     search_matches: Vec<(usize, usize, usize)>,
     /// 当前匹配索引
     current_match_index: Option<usize>,
-    /// 命令历史记录
-    command_history: Vec<String>,
-    /// 命令模式历史导航索引（Up/Down 循环时使用）
-    history_index: Option<usize>,
     /// 寄存器
     registers: std::collections::HashMap<char, String>,
     /// 历史修订（Helix 树形模型，[0] 为根）
@@ -69,7 +65,7 @@ pub struct VimEditor {
     /// 当前修订索引
     current_revision: usize,
     /// 编辑开始前的旧状态快照（用于构建 diff）
-    old_state: Option<(Vec<String>, usize, usize, Option<(usize, usize)>)>,
+    old_state: Option<(Vec<String>, usize, usize, Option<(usize, usize)>, Vec<(usize, usize, usize)>, Option<usize>)>,
     /// 修改标记
     modified: bool,
     /// text object 前缀（i 或 a）
@@ -96,6 +92,8 @@ pub struct VimEditor {
     jump_label_mode: jump_label::JumpLabelMode,
     /// HTTP 语法高亮对象（Helix 风格，同步解析）
     http_syntax: Option<HttpSyntax>,
+    /// 补全状态
+    completion: Option<completion::CompletionState>,
 }
 
 impl VimEditor {
@@ -108,12 +106,9 @@ impl VimEditor {
             visual_start: None,
             scroll_row: 0,
             scroll_col: 0,
-            command_buffer: String::new(),
-            command_prefix: ':',
+            line_input: crate::shared::infrastructure::line_input::LineInput::command(),
             search_matches: Vec::new(),
             current_match_index: None,
-            command_history: Vec::new(),
-            history_index: None,
             registers: std::collections::HashMap::new(),
             history: vec![Revision::root()],
             current_revision: 0,
@@ -131,6 +126,7 @@ impl VimEditor {
             read_only: false,
             jump_label_mode: jump_label::JumpLabelMode::Inactive,
             http_syntax: None,
+            completion: None,
         }
     }
 
@@ -316,6 +312,111 @@ impl VimEditor {
         self.modified = true;
         let current = self.get_content();
         self.update_http_syntax(&current);
+    }
+
+    /// Replace text and reposition cursor with new selection
+    ///
+    /// This is a generic method that:
+    /// 1. Records the current cursor/selection relative position
+    /// 2. Performs the replacement
+    /// 3. Recalculates cursor position based on new text
+    /// 4. Sets new selection on the result
+    ///
+    /// # Arguments
+    /// * `new_text` - The replacement text
+    /// * `cursor_at_end` - If true, cursor was at end of selection, otherwise at start
+    pub(super) fn replace_text_with_selection(&mut self, new_text: &str, cursor_at_end: bool) {
+        // Save state for undo before modification
+        self.save_old_state();
+
+        // Calculate selection bounds
+        let (start_row, start_col, end_row, end_col) = if let Some((vs_row, vs_col)) = self.visual_start {
+            let (min_row, max_row) = (vs_row.min(self.cursor_row), vs_row.max(self.cursor_row));
+            let (min_col, max_col) = (vs_col.min(self.cursor_col), vs_col.max(self.cursor_col));
+            (min_row, min_col, max_row, max_col)
+        } else {
+            // No selection - this shouldn't happen for command operations
+            return;
+        };
+
+        // Perform the replacement
+        if start_row == end_row {
+            // Single line replacement
+            if let Some(line) = self.content.get_mut(start_row) {
+                // Calculate actual range to replace
+                // end_col is cursor position, we need to include the character at cursor
+                let end = (end_col + 1).min(line.len());
+                let range = start_col..end;
+
+                // Replace the selected portion with new text
+                let before = &line[..start_col.min(line.len())];
+                let after = &line[end.min(line.len())..];
+                *line = format!("{}{}{}", before, new_text, after);
+            }
+        } else {
+            // Multi-line replacement
+            if let Some(first_line) = self.content.get(start_row) {
+                let prefix = &first_line[..start_col.min(first_line.len())];
+
+                if let Some(last_line) = self.content.get(end_row.min(self.content.len() - 1)) {
+                    let end = (end_col + 1).min(last_line.len());
+                    let suffix = &last_line[end..];
+
+                    let new_line = format!("{}{}{}", prefix, new_text, suffix);
+                    self.content[start_row] = new_line;
+
+                    // Remove lines between
+                    if end_row > start_row && end_row < self.content.len() {
+                        self.content.drain(start_row + 1..=end_row.min(self.content.len() - 1));
+                    }
+                }
+            }
+        }
+
+        // Calculate new cursor position and selection
+        let new_text_chars: Vec<char> = new_text.chars().collect();
+        let new_text_char_count = new_text_chars.len();
+
+        // Check if replacement spans multiple lines now
+        let new_lines: Vec<&str> = new_text.split('\n').collect();
+
+        if new_lines.len() == 1 {
+            // Still single line
+            if cursor_at_end {
+                // Cursor at end of new text (on the last character)
+                self.cursor_row = start_row;
+                self.cursor_col = start_col + new_text_char_count.saturating_sub(1);
+                // Set visual selection from start to cursor
+                self.visual_start = Some((start_row, start_col));
+            } else {
+                // Cursor at start of new text
+                self.cursor_row = start_row;
+                self.cursor_col = start_col;
+                // Set visual selection to end (last character)
+                self.visual_start = Some((start_row, start_col + new_text_char_count.saturating_sub(1)));
+            }
+        } else {
+            // Multi-line result
+            if cursor_at_end {
+                // Cursor at end of new text
+                self.cursor_row = start_row + new_lines.len() - 1;
+                self.cursor_col = new_lines.last().map_or(0, |s| s.chars().count().saturating_sub(1));
+                // Set visual selection from start
+                self.visual_start = Some((start_row, start_col));
+            } else {
+                // Cursor at start of new text
+                self.cursor_row = start_row;
+                self.cursor_col = start_col;
+                // Set visual selection to end
+                let end_row = start_row + new_lines.len() - 1;
+                let end_col = new_lines.last().map_or(0, |s| s.chars().count().saturating_sub(1));
+                self.visual_start = Some((end_row, end_col));
+            }
+        }
+
+        self.modified = true;
+
+        self.commit_revision();
     }
 
     fn paste(&mut self, before: bool) {
@@ -510,16 +611,13 @@ impl VimEditor {
             self.cursor_row,
             self.cursor_col,
             self.visual_start,
+            self.search_matches.clone(),
+            self.current_match_index,
         ));
-        // 在保存旧状态时，也更新 HTTP 语法（如果有）
-        if self.http_syntax.is_some() {
-            let old_content = self.get_content();
-            self.update_http_syntax(&old_content);
-        }
     }
 
     fn commit_revision(&mut self) {
-        let (ref old_content, old_row, old_col, old_visual) = match self.old_state {
+        let (ref old_content, old_row, old_col, old_visual, ref old_search_matches, old_match_index) = match self.old_state {
             Some(ref state) => state,
             None => {
                 tracing::debug!("commit_revision: no old_state, skipping");
@@ -543,12 +641,16 @@ impl VimEditor {
             cursor_row: self.cursor_row,
             cursor_col: self.cursor_col,
             visual_start: self.visual_start,
+            search_matches: self.search_matches.clone(),
+            current_match_index: self.current_match_index,
         };
         let inverse_txn = Transaction {
             changeset: inversion,
             cursor_row: *old_row,
             cursor_col: *old_col,
             visual_start: *old_visual,
+            search_matches: old_search_matches.clone(),
+            current_match_index: *old_match_index,
         };
 
         let new_idx = self.history.len();
@@ -573,6 +675,11 @@ impl VimEditor {
                 }
             }
         }
+
+        if self.http_syntax.is_some() {
+            let old_str = old_content.join("\n");
+            self.update_http_syntax(&old_str);
+        }
     }
 
     fn undo(&mut self) {
@@ -589,9 +696,15 @@ impl VimEditor {
             &mut self.cursor_row,
             &mut self.cursor_col,
             &mut self.visual_start,
+            &mut self.search_matches,
+            &mut self.current_match_index,
         );
         self.mode = VimMode::Normal;
         self.current_revision = parent_idx;
+        if self.http_syntax.is_some() {
+            let current = self.get_content();
+            self.update_http_syntax(&current);
+        }
     }
 
     fn redo(&mut self) {
@@ -610,9 +723,15 @@ impl VimEditor {
             &mut self.cursor_row,
             &mut self.cursor_col,
             &mut self.visual_start,
+            &mut self.search_matches,
+            &mut self.current_match_index,
         );
         self.mode = VimMode::Normal;
         self.current_revision = child;
+        if self.http_syntax.is_some() {
+            let current = self.get_content();
+            self.update_http_syntax(&current);
+        }
     }
 
     pub fn get_line_len(&self, row: usize) -> usize {
@@ -677,14 +796,16 @@ impl VimEditor {
     /// 获取内容层的可用显示宽度（预留换行符标记的空间）
     ///
     /// 显示宽度 = viewport_width
-    /// 内容可用宽度 = viewport_width - 2（" ↩" 占 2 个字符）
+    /// 内容可用宽度 = viewport_width - 2（边框） - 2（" ↩" 标记） = viewport_width - 4
     pub fn content_display_width(&self) -> usize {
         self.viewport_width()
-            .saturating_sub(2) // 预留 " ↩" 的空间
+            .saturating_sub(4) // 预留边框和 " ↩" 标记的空间
             .max(1)
     }
 
-    pub fn command_prefix(&self) -> char { self.command_prefix }
+    pub fn command_prefix(&self) -> char { self.line_input.mode.prompt() }
+    pub fn command_cursor(&self) -> usize { self.line_input.cursor }
+    pub fn command_buffer(&self) -> &str { &self.line_input.buffer }
     pub fn search_matches(&self) -> &[(usize, usize, usize)] { &self.search_matches }
 
     pub fn is_search_match(&self, row: usize, col: usize) -> bool {
@@ -705,14 +826,19 @@ impl VimEditor {
 
     /// 判断当前行是否需要自动换行
     pub(super) fn line_needs_wrapping(&self) -> bool {
+        self.line_needs_wrapping_at_row(self.cursor_row)
+    }
+
+    /// 判断指定行是否需要自动换行
+    pub(super) fn line_needs_wrapping_at_row(&self, row: usize) -> bool {
         let display_width = self.content_display_width();
         if display_width == 0 {
             return false;
         }
-        if self.cursor_row >= self.content.len() {
+        if row >= self.content.len() {
             return false;
         }
-        let line_len = self.get_line_len(self.cursor_row);
+        let line_len = self.get_line_len(row);
         line_len > display_width
     }
 
@@ -785,6 +911,202 @@ impl VimEditor {
         self.http_syntax.as_ref()
     }
 
+    /// 获取补全状态（用于渲染）
+    pub fn completion(&self) -> Option<&completion::CompletionState> {
+        self.completion.as_ref()
+    }
+
+    /// 更新补全状态（在 INSERT 模式下按键后调用）
+    fn update_completion(&mut self) {
+        // 只在 INSERT 模式下触发补全
+        if self.mode != VimMode::Insert {
+            self.completion = None;
+            return;
+        }
+
+        // 只在 HTTP 内容中触发补全
+        if self.http_syntax.is_none() {
+            self.completion = None;
+            return;
+        }
+
+        let line = self.content.get(self.cursor_row);
+        if line.is_none() {
+            self.completion = None;
+            return;
+        }
+
+        let line = line.unwrap();
+        let line_before_cursor: String = line.chars()
+            .take(self.cursor_col)
+            .collect();
+
+        // 判断当前是否在 header 行
+        // HTTP 格式：第一行是请求行，之后是 headers，空行后是 body
+        let is_header_section = if self.cursor_row == 0 {
+            false
+        } else {
+            // 检查是否已经到 body 部分（空行标志 headers 结束）
+            let mut found_empty = false;
+            for i in 1..self.cursor_row {
+                let line_trimmed = self.content[i].trim();
+                if line_trimmed.is_empty() {
+                    found_empty = true;
+                    break;
+                }
+            }
+            !found_empty
+        };
+
+        if !is_header_section {
+            self.completion = None;
+            return;
+        }
+
+        // 保存当前的 selected_index，如果补全列表仍然有效则保持
+        let current_selected_index = self.completion.as_ref().map(|c| c.selected_index);
+
+        // 解析当前行，判断是在 header name 还是 header value 位置
+        let trimmed = line.trim_start();
+        let colon_pos = trimmed.find(':');
+
+        if let Some(colon_idx) = colon_pos {
+            // 有冒号，说明在 header value 位置
+            // 检查光标是否在冒号后的 value 部分
+            let value_start = colon_idx + 1;
+            let value_part: String = trimmed.chars()
+                .skip(value_start)
+                .take(self.cursor_col.saturating_sub(line.len() - trimmed.len() + value_start))
+                .collect::<String>()
+                .trim()
+                .to_string();
+
+            // 获取 header name（冒号前的部分）
+            let header_name: String = trimmed.chars()
+                .take(colon_idx)
+                .collect();
+
+            // 触发 value 补全
+            if !value_part.is_empty() {
+                if let Some(new_completion) = completion::CompletionState::trigger_header_value(
+                    &header_name,
+                    &value_part,
+                    self.cursor_row,
+                    self.cursor_col,
+                ) {
+                    // 保持之前的 selected_index（如果仍在有效范围内）
+                    if let Some(old_idx) = current_selected_index {
+                        if old_idx < new_completion.items.len() {
+                            let mut adjusted_completion = new_completion;
+                            adjusted_completion.selected_index = old_idx;
+                            self.completion = Some(adjusted_completion);
+                        } else {
+                            self.completion = Some(new_completion);
+                        }
+                    } else {
+                        self.completion = Some(new_completion);
+                    }
+                } else {
+                    self.completion = None;
+                }
+            } else {
+                // value 部分为空，不显示补全
+                self.completion = None;
+            }
+        } else {
+            // 没有冒号，说明在 header name 位置
+            // 计算从行首到光标位置的文本作为前缀
+            let name_part: String = line.chars()
+                .take(self.cursor_col)
+                .collect();
+
+            if !name_part.is_empty() {
+                if let Some(new_completion) = completion::CompletionState::trigger_header_name(
+                    &name_part,
+                    self.cursor_row,
+                    self.cursor_col,
+                ) {
+                    // 保持之前的 selected_index（如果仍在有效范围内）
+                    if let Some(old_idx) = current_selected_index {
+                        if old_idx < new_completion.items.len() {
+                            let mut adjusted_completion = new_completion;
+                            adjusted_completion.selected_index = old_idx;
+                            self.completion = Some(adjusted_completion);
+                        } else {
+                            self.completion = Some(new_completion);
+                        }
+                    } else {
+                        self.completion = Some(new_completion);
+                    }
+                } else {
+                    self.completion = None;
+                }
+            } else {
+                self.completion = None;
+            }
+        }
+    }
+
+    /// 确认补全：插入当前选中的项
+    fn confirm_completion(&mut self) {
+        if let Some(ref completion) = self.completion {
+            if let Some(item) = completion.selected_item() {
+                // 先复制需要的数据
+                let insert_text = item.insert_text.clone();
+                let prefix_len = item.prefix_len;
+                let cursor_row = self.cursor_row;
+                let cursor_col = self.cursor_col;
+
+                // 保存状态用于撤销
+                self.save_old_state();
+
+                // 获取当前行
+                if let Some(line) = self.content.get_mut(cursor_row) {
+                    // 计算需要替换的前缀长度
+                    let prefix_end = cursor_col.saturating_sub(prefix_len);
+                    let before: String = line.chars().take(prefix_end).collect();
+                    let after: String = line.chars().skip(cursor_col).collect();
+
+                    // 构建新行
+                    *line = format!("{}{}{}", before, insert_text, after);
+
+                    // 更新光标位置
+                    let inserted_chars: Vec<char> = insert_text.chars().collect();
+                    self.cursor_col = prefix_end + inserted_chars.len();
+                }
+
+                // 关闭补全
+                self.completion = None;
+
+                // 提交修订
+                self.commit_revision();
+
+                // 更新 HTTP 语法
+                let current = self.get_content();
+                self.update_http_syntax(&current);
+            }
+        }
+    }
+
+    /// 取消补全
+    fn cancel_completion(&mut self) {
+        self.completion = None;
+    }
+
+    /// 选择补全列表的下一项
+    fn select_next_completion(&mut self) {
+        if let Some(ref mut completion) = self.completion {
+            completion.select_next();
+        }
+    }
+
+    /// 选择补全列表的上一项
+    fn select_previous_completion(&mut self) {
+        if let Some(ref mut completion) = self.completion {
+            completion.select_previous();
+        }
+    }
+
     /// 更新 HTTP 语法对象（在内容修改后调用）
     fn update_http_syntax(&mut self, old_content: &str) {
         let new_content = self.get_content();
@@ -803,7 +1125,7 @@ mod tests {
         let lines: Vec<String> = (0..line_count)
             .map(|i| format!("line {:04}", i))
             .collect();
-        let content = lines.join("\n");
+        let content = lines.join("\r\n");
         let mut editor = VimEditor::new();
         editor.load_content(&content);
         editor
@@ -1003,10 +1325,10 @@ mod tests {
         editor.handle_key_event(key(KeyCode::Char('Z')));
         editor.handle_key_event(key(KeyCode::Esc));
         let post_edit = editor.get_content();
-        assert_eq!(post_edit, "line 0000XYZ\nline 0001\nline 0002");
+        assert_eq!(post_edit, "line 0000XYZ\r\nline 0001\r\nline 0002");
 
         editor.handle_key_event(key(KeyCode::Char('u')));
-        assert_eq!(editor.get_content(), "line 0000\nline 0001\nline 0002");
+        assert_eq!(editor.get_content(), "line 0000\r\nline 0001\r\nline 0002");
 
         editor.handle_key_event(key(KeyCode::Char('U')));
         assert_eq!(editor.get_content(), post_edit);

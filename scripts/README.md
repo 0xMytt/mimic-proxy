@@ -5,6 +5,7 @@ mimic 提供了多个便捷的构建脚本。
 ## Location
 ```
 /scripts/
+├── backup-src.ps1  # 备份 src 目录
 ├── build.ps1      # 统一构建脚本（支持所有操作）
 ├── check.ps1      # 检查代码
 ├── release.ps1    # 构建 Release 版本（包含图标）

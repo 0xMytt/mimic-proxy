@@ -18,6 +18,7 @@ use crate::{
     terminal::TerminalContent,
     shared::infrastructure::theme::THEME,
     shared::infrastructure::view::View,
+    shared::infrastructure::line_input::LineInput,
     presentation::views::layout_utils,
 };
 
@@ -51,9 +52,7 @@ pub struct TerminalView {
     needs_resize: bool,
     new_size: Option<(u16, u16)>,
     focus: TerminalFocus,
-    input_buffer: String,
-    command_history: Vec<String>,
-    history_position: Option<usize>,
+    line_input: LineInput,
     scroll_offset_initialized: bool,
 }
 
@@ -73,9 +72,7 @@ impl TerminalView {
             needs_resize: false,
             new_size: None,
             focus: TerminalFocus::Display,
-            input_buffer: String::new(),
-            command_history: Vec::new(),
-            history_position: None,
+            line_input: LineInput::terminal(),
             scroll_offset_initialized: false,
         }
     }
@@ -360,80 +357,44 @@ impl TerminalView {
     }
 
     fn handle_input_mode(&mut self, code: KeyCode, ctrl: bool, _alt: bool) {
-        match (code, ctrl) {
-            (KeyCode::Enter, false) => {
-                let trimmed = self.input_buffer.trim().to_string();
-                if !trimmed.is_empty() {
-                    self.command_history.push(trimmed.clone());
-                    self.history_position = None;
-                    let mut bytes = trimmed.into_bytes();
-                    bytes.push(b'\r');
-                    self.pending_action = Some(PendingTerminalAction::SendToPty(bytes));
-                }
-                self.input_buffer.clear();
-                self.scroll_offset = self.get_max_scroll();
-                self.content_changed = true;
-            }
-            (KeyCode::Backspace, false) => {
-                self.input_buffer.pop();
-                self.history_position = None;
-                self.content_changed = true;
-            }
-            (KeyCode::Char('t'), true) | (KeyCode::Esc, false) => {
-                self.switch_focus();
-            }
-            (KeyCode::Up, false) => {
-                self.navigate_history(-1);
-            }
-            (KeyCode::Down, false) => {
-                self.navigate_history(1);
-            }
-            (KeyCode::Tab, false) => {
-                self.input_buffer.push('\t');
-                self.content_changed = true;
-            }
-            (KeyCode::Char('u'), true) => {
-                self.input_buffer.clear();
-                self.content_changed = true;
-            }
-            (KeyCode::Char(c), false) => {
-                self.input_buffer.push(c);
-                self.content_changed = true;
-            }
-            _ => {}
-        }
-    }
+        // 使用 line_input 处理大多数输入
+        let handled = self.line_input.handle_key(code, ctrl, false);
 
-    fn navigate_history(&mut self, direction: isize) {
-        if self.command_history.is_empty() {
-            return;
-        }
-        let pos = match self.history_position {
-            Some(p) => {
-                let new = p as isize + direction;
-                if new < 0 {
-                    self.history_position = None;
-                    self.input_buffer.clear();
+        if handled {
+            self.content_changed = true;
+
+            match code {
+                KeyCode::Enter => {
+                    let input = self.line_input.input_text().trim().to_string();
+                    if !input.is_empty() {
+                        self.line_input.add_to_history();
+                        let mut bytes = input.into_bytes();
+                        bytes.push(b'\r');
+                        self.pending_action = Some(PendingTerminalAction::SendToPty(bytes));
+                    }
+                    self.line_input.buffer.clear();
+                    self.line_input.cursor = 0;
+                    self.scroll_offset = self.get_max_scroll();
+                }
+                KeyCode::Char('t') if ctrl => {
+                    self.switch_focus();
+                }
+                KeyCode::Esc => {
+                    self.switch_focus();
+                }
+                _ => {}
+            }
+        } else {
+            // 处理 line_input 不处理的按键
+            match (code, ctrl) {
+                (KeyCode::Tab, false) => {
+                    self.line_input.buffer.push('\t');
+                    self.line_input.cursor += 1;
                     self.content_changed = true;
-                    return;
                 }
-                let new = new as usize;
-                if new >= self.command_history.len() {
-                    return;
-                }
-                new
+                _ => {}
             }
-            None => {
-                if direction < 0 {
-                    self.command_history.len() - 1
-                } else {
-                    return;
-                }
-            }
-        };
-        self.history_position = Some(pos);
-        self.input_buffer = self.command_history[pos].clone();
-        self.content_changed = true;
+        }
     }
 }
 
@@ -548,20 +509,27 @@ impl View for TerminalView {
                 THEME.term_border_blur
             });
 
-        let display_text = if self.input_buffer.is_empty() && self.focus == TerminalFocus::Display {
+        let display_text = if self.line_input.buffer.is_empty() && self.focus == TerminalFocus::Display {
             String::new()
         } else {
-            self.input_buffer.clone()
+            self.line_input.display_text()
         };
 
+        let (text_before_cursor, text_after_cursor) = {
+            let pos = self.line_input.cursor.min(display_text.chars().count());
+            let before: String = display_text.chars().take(pos).collect();
+            let after: String = display_text.chars().skip(pos).collect();
+            (before, after)
+        };
         let input_paragraph = Paragraph::new(Line::from(vec![
             Span::styled(focus_indicator, THEME.term_focus_indicator),
-            Span::raw(&display_text),
+            Span::raw(text_before_cursor),
             if self.focus == TerminalFocus::Input {
                 Span::styled("█", THEME.term_cursor)
             } else {
                 Span::raw("")
             },
+            Span::raw(text_after_cursor),
         ]))
         .block(input_block);
 

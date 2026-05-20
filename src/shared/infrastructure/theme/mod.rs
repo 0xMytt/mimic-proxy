@@ -3,6 +3,7 @@
 //! 所有 TUI 视图的颜色从此入口获取，确保全局一致性。
 
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::widgets::{Block, Borders};
 use once_cell::sync::Lazy;
 
 /// 全局主题实例
@@ -52,6 +53,10 @@ pub struct Theme {
     pub selection_bg: Color,
     /// 光标高亮背景色 (比弹窗背景更亮，用于Checkbox光标)
     pub cursor_highlight_bg: Color,
+    /// 补全弹窗选中项背景色
+    pub completion_selected: Style,
+    /// 补全匹配前缀高亮色
+    pub completion_highlight: Style,
 
     // ========== 状态指示 ==========
     /// 运行中 (Green + Bold)
@@ -70,6 +75,10 @@ pub struct Theme {
     pub popup_border: Style,
     /// 弹窗标题（Blue + Bold）
     pub popup_title: Style,
+    /// 弹窗内容样式（白色前景）
+    pub popup_text: Style,
+    /// 弹窗选中项背景色
+    pub popup_selected_bg: Color,
 
     // ========== 确认对话框 ==========
     /// 对话框边框 (Yellow)
@@ -274,6 +283,10 @@ impl Default for Theme {
                 .fg(RED),
             selection_bg: SURFACE3,
             cursor_highlight_bg: GREY_L2,  // 比弹窗背景 SURFACE3 更亮，用于光标高亮
+            completion_selected: Style::default()
+                .fg(BG).bg(GREEN),
+            completion_highlight: Style::default()
+                .fg(YELLOW).add_modifier(Modifier::BOLD),
 
             // ===== 状态指示 =====
             status_running: Style::default()
@@ -291,6 +304,9 @@ impl Default for Theme {
                 .fg(BLUE),
             popup_title: Style::default()
                 .fg(BLUE).add_modifier(Modifier::BOLD),
+            popup_text: Style::default()
+                .fg(TEXT),
+            popup_selected_bg: GREEN,
 
             // ===== 确认对话框 =====
             dialog_border: Style::default()
@@ -470,6 +486,20 @@ impl Theme {
 
     pub fn get_log_level_style(&self, level: &crate::infrastructure::logging::LogLevel) -> Style {
         Style::default().fg(self.get_log_level_color(level))
+    }
+
+    /// 创建统一的弹窗样式（无边框）
+    pub fn popup_block(&self) -> Block<'static> {
+        Block::default()
+            .style(Style::default().bg(self.popup_bg))
+    }
+
+    /// 创建统一的带边框弹窗样式
+    pub fn popup_bordered_block(&self) -> Block<'static> {
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(self.popup_border)
+            .style(Style::default().bg(self.popup_bg))
     }
 
     /// 获取终端 ANSI 配色方案

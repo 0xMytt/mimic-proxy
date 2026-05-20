@@ -43,6 +43,10 @@ indexmap = { version = "2", features = ["serde"] }
 
 # 工具库
 anyhow = "1.0"
+base64 = "0.22"
+html-escape = "0.2.13"
+hex = "0.4.3"
+percent-encoding = "2.3.2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
@@ -76,19 +80,5 @@ once_cell = "1.21"
 [build-dependencies]
 winres = "0.1"
 
-# TODO: preview_views 需要重写以适配新的 API
-# [[example]]
-# name = "preview_views"
-# path = "examples/preview_views.rs"
-
-[[example]]
-name = "test_http_tree"
-path = "examples/test_http_tree.rs"
-
-[[example]]
-name = "test_http_body_boundary"
-path = "examples/test_http_body_boundary.rs"
-
-[[example]]
-name = "test_headers_end"
-path = "examples/test_headers_end.rs"
+# 所有 examples/ 下的 .rs 文件会被 Cargo 自动发现
+# 使用 cargo run --example <name> 即可运行

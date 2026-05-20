@@ -393,12 +393,52 @@ impl EditorRenderer {
         let cmd = editor.get_command_line();
         if editor.get_mode() == VimMode::Command && !cmd.is_empty() {
                 let prefix = editor.command_prefix();
-                let cmd_text = cmd[1..].to_string();
+                // cmd 已经包含了提示符，buffer 的格式是 ":text"
+                // cursor 是相对于 buffer 的位置
+                let cursor_pos = editor.command_cursor();
+
+                // 检查 buffer 是否以提示符开头
+                let (prompt_len, text_start) = if cmd.starts_with(prefix) {
+                    (1, 1)
+                } else {
+                    (0, 0)
+                };
+
+                // 获取提示符后的文本内容（转为拥有的字符串）
+                let cmd_text = if text_start < cmd.len() {
+                    cmd[text_start..].to_string()
+                } else {
+                    String::new()
+                };
+
+                // 调整光标位置：buffer 中的光标位置需要转换为 cmd_text 中的位置
+                let text_cursor_pos = cursor_pos.saturating_sub(prompt_len);
+
+                // Split text at cursor position
+                // 注意：text_cursor_pos 是字符位置，可能是 cmd_text.len()（在末尾）
+                let (before_cursor, cursor_char, after_cursor) = {
+                    let before: String = cmd_text.chars()
+                        .take(text_cursor_pos)
+                        .collect();
+                    let cursor_ch: String = cmd_text.chars()
+                        .skip(text_cursor_pos)
+                        .next()
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| " ".to_string());
+                    let after: String = cmd_text.chars()
+                        .skip(text_cursor_pos + 1)
+                        .collect();
+                    (before, cursor_ch, after)
+                };
+
             Line::from(vec![
                 Span::styled(mode_indicator, mode_style),
                 Span::raw(" "),
                 Span::styled(prefix.to_string(), THEME.highlight),
-                Span::styled(cmd_text, THEME.value),
+                Span::styled(before_cursor, THEME.value),
+                // Show cursor as inverted character
+                Span::styled(cursor_char, Style::default().bg(ratatui::style::Color::White).fg(ratatui::style::Color::Black)),
+                Span::styled(after_cursor, THEME.value),
             ])
         } else {
             Line::from(vec![
@@ -421,6 +461,122 @@ impl EditorRenderer {
             VimMode::Select => Style::default().fg(Color::Black).bg(THEME.vim_cursor_select),
             VimMode::Command => Style::default().fg(Color::Black).bg(THEME.vim_cursor_command),
         }
+    }
+
+    /// 渲染补全弹窗
+    pub fn render_completion_popup(editor: &VimEditor) -> Option<(ratatui::layout::Rect, Vec<Line<'static>>)> {
+
+        let completion = editor.completion()?;
+        let (start, end) = completion.visible_range();
+        let items = &completion.items[start..end];
+
+        // 计算弹窗位置（使用视觉行号）
+        let scroll_row = editor.scroll_row();  // 视觉行号
+        let viewport_height = editor.viewport_height();
+
+        // 获取光标的视觉行号
+        let cursor_visual_row = {
+            let visual_before = editor.total_visual_lines_before(editor.cursor_row());
+            visual_before + editor.visual_line_count_for_row(editor.cursor_row())
+        };
+
+        // 弹窗显示在光标下方，最多8行
+        let popup_height = items.len().min(8);
+
+        // 动态计算宽度（基于所有候选项的最大长度）
+        let max_text_width = items.iter()
+            .map(|item| item.text.chars().count())
+            .max()
+            .unwrap_or(0);
+        let popup_width = max_text_width.min(60).max(20); // 无额外padding，限制在20-60之间
+
+        // 计算光标在视口中的相对位置（视觉行）
+        let editor_row = if cursor_visual_row >= scroll_row {
+            cursor_visual_row - scroll_row
+        } else {
+            0
+        };
+
+        // 弹窗紧贴光标行下方显示
+        let popup_top = editor_row + 4;
+
+        // 确保弹窗在视口内，同时检测是否在上方显示
+        let (popup_top, is_popup_above) = if popup_top + popup_height > viewport_height {
+            // 弹窗超出下方，显示在光标上方
+            ((editor_row + 3).saturating_sub(popup_height).max(1), true)
+        } else {
+            (popup_top, false)
+        };
+
+        // 弹窗的列位置（跳过左边框）
+        let popup_left = 1;
+
+        let popup_rect = ratatui::layout::Rect::new(
+            popup_left as u16,
+            popup_top as u16,
+            popup_width as u16,
+            popup_height as u16,
+        );
+
+        // 构建弹窗内容
+        let mut lines = Vec::new();
+
+        // 如果弹窗在上方显示，反转候选项顺序（第一项在最下面）
+        let display_items: Vec<_> = if is_popup_above {
+            items.iter().rev().collect()
+        } else {
+            items.iter().collect()
+        };
+
+        // 候选项列表（无标题，无边框）
+        for (idx, item) in display_items.iter().enumerate() {
+            let actual_idx = if is_popup_above {
+                // 反向时，需要计算原始索引
+                start + (items.len() - 1 - idx)
+            } else {
+                start + idx
+            };
+            let is_selected = actual_idx == completion.selected_index;
+
+            // 高亮匹配的前缀（黄色加粗）
+            let prefix_chars: Vec<char> = item.text.chars().take(item.prefix_len).collect();
+            let rest_chars: Vec<char> = item.text.chars().skip(item.prefix_len).collect();
+
+            let prefix_span = Span::styled(
+                prefix_chars.iter().collect::<String>(),
+                THEME.highlight  // 黄色高亮（保持不变）
+            );
+            let rest_span = Span::styled(
+                rest_chars.iter().collect::<String>(),
+                if is_selected {
+                    THEME.value  // 选中项：白色字体
+                } else {
+                    THEME.secondary  // 非选中项：灰色字体
+                }
+            );
+
+            lines.push(Line::from(vec![
+                prefix_span,
+                rest_span,
+            ]));
+        }
+
+        // 滚动提示
+        if completion.items.len() > 8 {
+            if start > 0 {
+                lines.push(Line::from(vec![
+                    Span::raw(" ↑"),
+                    Span::styled(format!("{}/{}", start + 1, completion.items.len()), THEME.secondary),
+                ]));
+            } else if end < completion.items.len() {
+                lines.push(Line::from(vec![
+                    Span::raw(" ↓"),
+                    Span::styled(format!("{}/{}", end, completion.items.len()), THEME.secondary),
+                ]));
+            }
+        }
+
+        Some((popup_rect, lines))
     }
 
     /// 将行列坐标转换为字符索引

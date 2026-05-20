@@ -22,6 +22,7 @@ use crate::{
     shared::infrastructure::theme::THEME,
     presentation::views::HttpRenderer,
     shared::infrastructure::view::View,
+    shared::infrastructure::line_input::{LineInput, LineEditMode},
 };
 use tracing;
 
@@ -34,12 +35,14 @@ struct FilterModal {
     /// 当前行中的当前项索引（用于 Checkbox 导航）
     cursor_item: usize,
 
-    // 第一页：文本筛选
-    text_filter: String,
-    host_filter: String,
-    params_filter: String,
-    size_min: String,
-    size_max: String,
+    // 第一页：文本筛选（使用 LineInput）
+    text_filter: LineInput,
+    host_filter: LineInput,
+    params_filter: LineInput,
+    size_min: LineInput,
+    size_max: LineInput,
+    /// 当前活动的输入字段（0=text, 1=host, 2=params, 3=size_min, 4=size_max）
+    active_field: usize,
 
     // 第二页：Checkbox 筛选
     /// 选中的 HTTP 方法
@@ -85,14 +88,82 @@ impl FilterModal {
             current_page: 0,
             cursor_row: 0,
             cursor_item: 0,
-            text_filter: String::new(),
-            host_filter: String::new(),
-            params_filter: String::new(),
-            size_min: String::new(),
-            size_max: String::new(),
+            text_filter: LineInput::filter(),
+            host_filter: LineInput::filter(),
+            params_filter: LineInput::filter(),
+            size_min: LineInput::filter(),
+            size_max: LineInput::filter(),
+            active_field: 0,
             selected_methods: HashSet::new(),
             selected_status_ranges: HashSet::new(),
             filter_static_resources: false,  // 默认不过滤
+        }
+    }
+
+    /// 获取当前活动的 line_input
+    fn get_active_input(&mut self) -> &mut LineInput {
+        match self.active_field {
+            0 => &mut self.text_filter,
+            1 => &mut self.host_filter,
+            2 => &mut self.params_filter,
+            3 => &mut self.size_min,
+            4 => &mut self.size_max,
+            _ => &mut self.text_filter,
+        }
+    }
+
+    /// 使用 Ctrl+j/k 在行之间切换，Ctrl+h/l 在 Size 字段的 min/max 之间切换
+    /// j: 向下移动到下一行
+    /// k: 向上移动到上一行
+    /// h: 在 Size 字段内向左移动（Max -> Min）
+    /// l: 在 Size 字段内向右移动（Min -> Max）
+    fn navigate_fields(&mut self, direction: char) {
+        match direction {
+            'j' => {
+                // 向下移动到下一行
+                if self.cursor_row < 3 {
+                    self.cursor_row += 1;
+                    self.cursor_item = 0;
+                }
+                // 更新 active_field
+                self.active_field = match self.cursor_row {
+                    0 => 0, // Search
+                    1 => 1, // Host
+                    2 => 2, // Params
+                    3 => 3, // Size Min (默认)
+                    _ => self.active_field,
+                };
+            }
+            'k' => {
+                // 向上移动到上一行
+                if self.cursor_row > 0 {
+                    self.cursor_row -= 1;
+                    self.cursor_item = 0;
+                }
+                // 更新 active_field
+                self.active_field = match self.cursor_row {
+                    0 => 0, // Search
+                    1 => 1, // Host
+                    2 => 2, // Params
+                    3 => 3, // Size Min (默认)
+                    _ => self.active_field,
+                };
+            }
+            'h' => {
+                // 在 Size 字段内向左移动（Max -> Min）
+                if self.cursor_row == 3 && self.cursor_item > 0 {
+                    self.cursor_item -= 1;
+                    self.active_field = 3; // Size Min
+                }
+            }
+            'l' => {
+                // 在 Size 字段内向右移动（Min -> Max）
+                if self.cursor_row == 3 && self.cursor_item < 1 {
+                    self.cursor_item += 1;
+                    self.active_field = 4; // Size Max
+                }
+            }
+            _ => {}
         }
     }
 
@@ -171,21 +242,21 @@ impl FilterModal {
             .iter()
             .filter(|e| {
                 // 1. 文本筛选（通用搜索URL/Path/Method）
-                let text_match = if self.text_filter.is_empty() {
+                let text_match = if self.text_filter.buffer.is_empty() {
                     true
                 } else {
-                    let filter = self.text_filter.to_lowercase();
+                    let filter = self.text_filter.buffer.to_lowercase();
                     e.method.to_lowercase().contains(&filter)
                         || e.url.to_lowercase().contains(&filter)
                         || e.path.to_lowercase().contains(&filter)
                 };
 
                 // 2. Host 筛选（支持逗号分隔的OR逻辑）
-                let host_match = if self.host_filter.is_empty() {
+                let host_match = if self.host_filter.buffer.is_empty() {
                     true
                 } else {
                     let host_lower = e.host.to_lowercase();
-                    self.host_filter
+                    self.host_filter.buffer
                         .split(',')
                         .filter_map(|condition| {
                             let trimmed = condition.trim();
@@ -195,7 +266,7 @@ impl FilterModal {
                 };
 
                 // 3. Params 筛选（支持逗号分隔的OR逻辑）
-                let params_match = if self.params_filter.is_empty() {
+                let params_match = if self.params_filter.buffer.is_empty() {
                     true
                 } else {
                     let query_lower = if e.query_string.is_empty() {
@@ -205,7 +276,7 @@ impl FilterModal {
                     };
                     let path_lower = e.path.to_lowercase();
 
-                    self.params_filter
+                    self.params_filter.buffer
                         .split(',')
                         .filter_map(|condition| {
                             let trimmed = condition.trim();
@@ -220,16 +291,16 @@ impl FilterModal {
                 // 4. Size 筛选（min/max）
                 let size_match = {
                     let body_size = e.response_body.len();
-                    let min_match = if self.size_min.is_empty() {
+                    let min_match = if self.size_min.buffer.is_empty() {
                         true
                     } else {
-                        Self::parse_size(&self.size_min)
+                        Self::parse_size(&self.size_min.buffer)
                             .map_or(true, |min| body_size >= min)
                     };
-                    let max_match = if self.size_max.is_empty() {
+                    let max_match = if self.size_max.buffer.is_empty() {
                         true
                     } else {
-                        Self::parse_size(&self.size_max)
+                        Self::parse_size(&self.size_max.buffer)
                             .map_or(true, |max| body_size <= max)
                     };
                     min_match && max_match
@@ -484,7 +555,7 @@ impl HistoryView {
 
     /// 获取过滤输入
     pub fn filter_input(&self) -> &str {
-        &self.filter_modal.text_filter
+        &self.filter_modal.text_filter.buffer
     }
 
     /// 获取过滤后的条目数
@@ -494,12 +565,12 @@ impl HistoryView {
 
     /// 添加过滤字符
     pub fn add_filter_char(&mut self, c: char) {
-        self.filter_modal.text_filter.push(c);
+        self.filter_modal.text_filter.handle_key(KeyCode::Char(c), false, false);
     }
 
     /// 删除过滤字符
     pub fn remove_filter_char(&mut self) {
-        self.filter_modal.text_filter.pop();
+        self.filter_modal.text_filter.handle_key(KeyCode::Backspace, false, false);
     }
 
     /// 向下滚动详情
@@ -724,10 +795,10 @@ impl HistoryView {
         // 清除背景区域
         f.render_widget(Clear, popup_area);
 
-        // 第一页有5个字段：Search(0), Host(1), Params(2), Size(3), Size分为min和max两个子字段
-        // 根据当前行决定标签样式（激活行显示为白色）
-        let label_style = |row: usize| -> Style {
-            if self.filter_modal.cursor_row == row {
+        // 第一页有5个字段：Search(0), Host(1), Params(2), Size Min(3), Size Max(4)
+        // 根据活动字段决定标签样式（激活字段显示为白色）
+        let label_style = |field: usize| -> Style {
+            if self.filter_modal.active_field == field {
                 Style::default().fg(Color::White)
             } else {
                 THEME.label
@@ -735,15 +806,42 @@ impl HistoryView {
         };
 
         // Size字段：cursor_item 0=min, 1=max
-        let min_style = if self.filter_modal.cursor_row == 3 && self.filter_modal.cursor_item == 0 {
+        let min_style = if self.filter_modal.active_field == 3 {
             Style::default().fg(Color::White)
         } else {
             THEME.label
         };
-        let max_style = if self.filter_modal.cursor_row == 3 && self.filter_modal.cursor_item == 1 {
+        let max_style = if self.filter_modal.active_field == 4 {
             Style::default().fg(Color::White)
         } else {
             THEME.label
+        };
+
+        // 预先计算显示文本（避免临时值问题）
+        let search_text = if self.filter_modal.text_filter.buffer.is_empty() {
+            "(URL/Path/Method)".to_string()
+        } else {
+            self.filter_modal.text_filter.display_text()
+        };
+        let host_text = if self.filter_modal.host_filter.buffer.is_empty() {
+            "(comma-separated OR)".to_string()
+        } else {
+            self.filter_modal.host_filter.display_text()
+        };
+        let params_text = if self.filter_modal.params_filter.buffer.is_empty() {
+            "(comma-separated OR)".to_string()
+        } else {
+            self.filter_modal.params_filter.display_text()
+        };
+        let size_min_text = if self.filter_modal.size_min.buffer.is_empty() {
+            "min".to_string()
+        } else {
+            self.filter_modal.size_min.display_text()
+        };
+        let size_max_text = if self.filter_modal.size_max.buffer.is_empty() {
+            "max".to_string()
+        } else {
+            self.filter_modal.size_max.display_text()
         };
 
         let page_indicator = "Page 1/2";
@@ -753,49 +851,62 @@ impl HistoryView {
                 Span::styled(page_indicator, THEME.secondary),
             ]),
             Line::from(""),
-            Line::from("Text Filters (use Ctrl+h/l to move, Ctrl+j/k to change field):"),
+            Line::from("Text Filters (use Ctrl+h/j/k/l to move between fields):"),
             Line::from(""),
-            Line::from(vec![
-                Span::styled("Search:  ", label_style(0)),
-                Span::styled(
-                    if self.filter_modal.text_filter.is_empty() { "(URL/Path/Method)" } else { &self.filter_modal.text_filter },
-                    if self.filter_modal.cursor_row == 0 { THEME.highlight } else { THEME.secondary },
-                ),
-                Span::styled("█", if self.filter_modal.cursor_row == 0 { THEME.value } else { THEME.secondary }),
-            ]),
-            Line::from(vec![
-                Span::styled("Host:    ", label_style(1)),
-                Span::styled(
-                    if self.filter_modal.host_filter.is_empty() { "(comma-separated OR)" } else { &self.filter_modal.host_filter },
-                    if self.filter_modal.cursor_row == 1 { THEME.highlight } else { THEME.secondary },
-                ),
-                Span::styled("█", if self.filter_modal.cursor_row == 1 { THEME.value } else { THEME.secondary }),
-            ]),
-            Line::from(vec![
-                Span::styled("Params:  ", label_style(2)),
-                Span::styled(
-                    if self.filter_modal.params_filter.is_empty() { "(comma-separated OR)" } else { &self.filter_modal.params_filter },
-                    if self.filter_modal.cursor_row == 2 { THEME.highlight } else { THEME.secondary },
-                ),
-                Span::styled("█", if self.filter_modal.cursor_row == 2 { THEME.value } else { THEME.secondary }),
-            ]),
-            Line::from(vec![
-                Span::styled("Size:    ", label_style(3)),
-                Span::styled("Min:", min_style),
-                Span::styled(
-                    if self.filter_modal.size_min.is_empty() { "min" } else { &self.filter_modal.size_min },
-                    if self.filter_modal.cursor_row == 3 && self.filter_modal.cursor_item == 0 { THEME.highlight } else { THEME.secondary },
-                ),
-                Span::styled("█", if self.filter_modal.cursor_row == 3 && self.filter_modal.cursor_item == 0 { THEME.value } else { THEME.secondary }),
-                Span::raw("  "),
-                Span::styled("Max:", max_style),
-                Span::styled(
-                    if self.filter_modal.size_max.is_empty() { "max" } else { &self.filter_modal.size_max },
-                    if self.filter_modal.cursor_row == 3 && self.filter_modal.cursor_item == 1 { THEME.highlight } else { THEME.secondary },
-                ),
-                Span::styled("█", if self.filter_modal.cursor_row == 3 && self.filter_modal.cursor_item == 1 { THEME.value } else { THEME.secondary }),
-                Span::styled(" (B/KB/MB)", THEME.secondary),
-            ]),
+            {
+                let pos = self.filter_modal.text_filter.cursor.min(search_text.chars().count());
+                let before: String = search_text.chars().take(pos).collect();
+                let after: String = search_text.chars().skip(pos).collect();
+                Line::from(vec![
+                    Span::styled("Search:  ", label_style(0)),
+                    Span::styled(before, if self.filter_modal.active_field == 0 { THEME.highlight } else { THEME.secondary }),
+                    Span::styled("█", if self.filter_modal.active_field == 0 { THEME.value } else { THEME.secondary }),
+                    Span::styled(after, if self.filter_modal.active_field == 0 { THEME.highlight } else { THEME.secondary }),
+                ])
+            },
+            {
+                let pos = self.filter_modal.host_filter.cursor.min(host_text.chars().count());
+                let before: String = host_text.chars().take(pos).collect();
+                let after: String = host_text.chars().skip(pos).collect();
+                Line::from(vec![
+                    Span::styled("Host:    ", label_style(1)),
+                    Span::styled(before, if self.filter_modal.active_field == 1 { THEME.highlight } else { THEME.secondary }),
+                    Span::styled("█", if self.filter_modal.active_field == 1 { THEME.value } else { THEME.secondary }),
+                    Span::styled(after, if self.filter_modal.active_field == 1 { THEME.highlight } else { THEME.secondary }),
+                ])
+            },
+            {
+                let pos = self.filter_modal.params_filter.cursor.min(params_text.chars().count());
+                let before: String = params_text.chars().take(pos).collect();
+                let after: String = params_text.chars().skip(pos).collect();
+                Line::from(vec![
+                    Span::styled("Params:  ", label_style(2)),
+                    Span::styled(before, if self.filter_modal.active_field == 2 { THEME.highlight } else { THEME.secondary }),
+                    Span::styled("█", if self.filter_modal.active_field == 2 { THEME.value } else { THEME.secondary }),
+                    Span::styled(after, if self.filter_modal.active_field == 2 { THEME.highlight } else { THEME.secondary }),
+                ])
+            },
+            {
+                let min_pos = self.filter_modal.size_min.cursor.min(size_min_text.chars().count());
+                let min_before: String = size_min_text.chars().take(min_pos).collect();
+                let min_after: String = size_min_text.chars().skip(min_pos).collect();
+                let max_pos = self.filter_modal.size_max.cursor.min(size_max_text.chars().count());
+                let max_before: String = size_max_text.chars().take(max_pos).collect();
+                let max_after: String = size_max_text.chars().skip(max_pos).collect();
+                Line::from(vec![
+                    Span::styled("Size:    ", label_style(3)),
+                    Span::styled("Min:", min_style),
+                    Span::styled(min_before, if self.filter_modal.active_field == 3 { THEME.highlight } else { THEME.secondary }),
+                    Span::styled("█", if self.filter_modal.active_field == 3 { THEME.value } else { THEME.secondary }),
+                    Span::styled(min_after, if self.filter_modal.active_field == 3 { THEME.highlight } else { THEME.secondary }),
+                    Span::raw("  "),
+                    Span::styled("Max:", max_style),
+                    Span::styled(max_before, if self.filter_modal.active_field == 4 { THEME.highlight } else { THEME.secondary }),
+                    Span::styled("█", if self.filter_modal.active_field == 4 { THEME.value } else { THEME.secondary }),
+                    Span::styled(max_after, if self.filter_modal.active_field == 4 { THEME.highlight } else { THEME.secondary }),
+                    Span::styled(" (B/KB/MB)", THEME.secondary),
+                ])
+            },
             Line::from(""),
             Line::from(vec![
                 Span::styled("Tab", THEME.highlight),
@@ -1110,22 +1221,9 @@ impl View for HistoryView {
                                     // Ctrl+U 清除当前字段
                                     match self.filter_modal.current_page {
                                         0 => {
-                                            // 第一页：根据cursor_row清除对应字段
-                                            match self.filter_modal.cursor_row {
-                                                0 => self.filter_modal.text_filter.clear(),
-                                                1 => self.filter_modal.host_filter.clear(),
-                                                2 => self.filter_modal.params_filter.clear(),
-                                                3 => {
-                                                    // Size字段：根据cursor_item清除min或max
-                                                    if self.filter_modal.cursor_item == 0 {
-                                                        self.filter_modal.size_min.clear();
-                                                    } else if self.filter_modal.cursor_item == 1 {
-                                                        self.filter_modal.size_max.clear();
-                                                    }
-                                                }
-                                                4 => {}
-                                                _ => {}
-                                            }
+                                            // 第一页：清除活动的 line_input
+                                            let active_input = self.filter_modal.get_active_input();
+                                            active_input.handle_key(KeyCode::Char('u'), true, false);
                                         }
                                         1 => {
                                             // 第二页：不执行清除操作
@@ -1134,71 +1232,49 @@ impl View for HistoryView {
                                     }
                                 }
                                 'h' => {
-                                    // Ctrl+h - 向左移动项（仅第二页和Size字段的子项）
-                                    match self.filter_modal.current_page {
-                                        0 => {
-                                            // 第一页：Size字段支持在min/max之间切换
-                                            if self.filter_modal.cursor_row == 3 && self.filter_modal.cursor_item > 0 {
-                                                self.filter_modal.cursor_item -= 1;
-                                            }
+                                    // Ctrl+h - 切换到上一个字段或向左移动项
+                                    if self.filter_modal.current_page == 0 {
+                                        // 第一页：切换字段
+                                        self.filter_modal.navigate_fields('h');
+                                    } else {
+                                        // 第二页：在checkbox之间切换
+                                        if self.filter_modal.cursor_item > 0 {
+                                            self.filter_modal.cursor_item -= 1;
                                         }
-                                        1 => {
-                                            // 第二页：在checkbox之间切换
-                                            if self.filter_modal.cursor_item > 0 {
-                                                self.filter_modal.cursor_item -= 1;
-                                            }
-                                        }
-                                        _ => {}
                                     }
                                 }
                                 'j' => {
-                                    // Ctrl+j - 向下移动行
-                                    match self.filter_modal.current_page {
-                                        0 => {
-                                            // 第一页：5个字段，Size字段占两行
-                                            if self.filter_modal.cursor_row < 4 {
-                                                self.filter_modal.cursor_row += 1;
-                                                self.filter_modal.cursor_item = 0;
-                                            }
+                                    // Ctrl+j - 切换到下一个字段或向下移动行
+                                    if self.filter_modal.current_page == 0 {
+                                        // 第一页：切换字段
+                                        self.filter_modal.navigate_fields('j');
+                                    } else {
+                                        // 第二页：向下移动行
+                                        if self.filter_modal.cursor_row < 2 {
+                                            self.filter_modal.cursor_row += 1;
+                                            self.filter_modal.cursor_item = 0;
                                         }
-                                        1 => {
-                                            // 第二页：3行
-                                            if self.filter_modal.cursor_row < 2 {
-                                                self.filter_modal.cursor_row += 1;
-                                                self.filter_modal.cursor_item = 0;
-                                            }
-                                        }
-                                        _ => {}
                                     }
                                 }
                                 'k' => {
-                                    // Ctrl+k - 向上移动行
-                                    match self.filter_modal.current_page {
-                                        0 => {
-                                            // 第一页：5个字段，Size字段占两行
-                                            if self.filter_modal.cursor_row > 0 {
-                                                self.filter_modal.cursor_row -= 1;
-                                                self.filter_modal.cursor_item = 0;
-                                            }
+                                    // Ctrl+k - 切换到上一个字段或向上移动行
+                                    if self.filter_modal.current_page == 0 {
+                                        // 第一页：切换字段
+                                        self.filter_modal.navigate_fields('k');
+                                    } else {
+                                        // 第二页：向上移动行
+                                        if self.filter_modal.cursor_row > 0 {
+                                            self.filter_modal.cursor_row -= 1;
+                                            self.filter_modal.cursor_item = 0;
                                         }
-                                        1 => {
-                                            // 第二页：3行
-                                            if self.filter_modal.cursor_row > 0 {
-                                                self.filter_modal.cursor_row -= 1;
-                                                self.filter_modal.cursor_item = 0;
-                                            }
-                                        }
-                                        _ => {}
                                     }
                                 }
                                 'l' => {
-                                    // Ctrl+l - 向右移动项（仅第二页和Size字段的子项）
+                                    // Ctrl+l - 在 Size 字段内向右移动（Min -> Max）
                                     match self.filter_modal.current_page {
                                         0 => {
-                                            // 第一页：Size字段支持在min/max之间切换
-                                            if self.filter_modal.cursor_row == 3 && self.filter_modal.cursor_item < 1 {
-                                                self.filter_modal.cursor_item += 1;
-                                            }
+                                            // 第一页：调用 navigate_fields
+                                            self.filter_modal.navigate_fields('l');
                                         }
                                         1 => {
                                             // 第二页：在checkbox之间切换
@@ -1215,41 +1291,22 @@ impl View for HistoryView {
                         } else {
                             // 普通字符输入（仅第一页）
                             if self.filter_modal.current_page == 0 {
-                                match self.filter_modal.cursor_row {
-                                    0 => self.filter_modal.text_filter.push(c),
-                                    1 => self.filter_modal.host_filter.push(c),
-                                    2 => self.filter_modal.params_filter.push(c),
-                                    3 => {
-                                        // Size字段：根据cursor_item决定编辑min还是max
-                                        if self.filter_modal.cursor_item == 0 {
-                                            self.filter_modal.size_min.push(c);
-                                        } else if self.filter_modal.cursor_item == 1 {
-                                            self.filter_modal.size_max.push(c);
-                                        }
-                                    }
-                                    4 => {}
-                                    _ => {}
-                                }
+                                // 使用活动的 line_input 处理字符输入
+                                let active_input = self.filter_modal.get_active_input();
+                                active_input.handle_key(KeyCode::Char(c), false, false);
                             }
                         }
                     }
                     KeyCode::Backspace => {
                         if self.filter_modal.current_page == 0 {
-                            match self.filter_modal.cursor_row {
-                                0 => { self.filter_modal.text_filter.pop(); }
-                                1 => { self.filter_modal.host_filter.pop(); }
-                                2 => { self.filter_modal.params_filter.pop(); }
-                                3 => {
-                                    // Size字段：根据cursor_item决定编辑min还是max
-                                    if self.filter_modal.cursor_item == 0 {
-                                        self.filter_modal.size_min.pop();
-                                    } else if self.filter_modal.cursor_item == 1 {
-                                        self.filter_modal.size_max.pop();
-                                    }
-                                }
-                                4 => {}
-                                _ => {}
-                            }
+                            let active_input = self.filter_modal.get_active_input();
+                            active_input.handle_key(KeyCode::Backspace, false, false);
+                        }
+                    }
+                    KeyCode::Delete => {
+                        if self.filter_modal.current_page == 0 {
+                            let active_input = self.filter_modal.get_active_input();
+                            active_input.handle_key(KeyCode::Delete, false, false);
                         }
                     }
                     KeyCode::Enter => {

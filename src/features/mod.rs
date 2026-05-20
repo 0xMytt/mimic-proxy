@@ -12,3 +12,4 @@ pub mod logs;
 pub mod help;
 pub mod terminal_view;
 pub mod clipboard;
+pub mod codec;

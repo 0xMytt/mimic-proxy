@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::Modifier,
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Paragraph, Wrap, Clear},
     Frame,
 };
 use crossterm::event::{KeyEvent, KeyCode, KeyModifiers};
@@ -358,6 +358,15 @@ impl View for InterceptView {
                         .wrap(Wrap { trim: false });
 
                     f.render_widget(editor_paragraph, editor_area);
+
+                    // 渲染补全弹窗
+                    if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.editor) {
+                        f.render_widget(Clear, popup_rect);
+                        let popup_paragraph = Paragraph::new(popup_lines)
+                            .block(THEME.popup_block())
+                            .wrap(Wrap { trim: false });
+                        f.render_widget(popup_paragraph, popup_rect);
+                    }
 
                     // 在状态栏区域渲染 Helix 风格的状态行（无边框）
                     let status_paragraph = Paragraph::new(status_line);

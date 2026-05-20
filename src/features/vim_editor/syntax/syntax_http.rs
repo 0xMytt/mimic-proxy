@@ -159,6 +159,42 @@ impl HttpSyntax {
         self.tree.is_some() && self.query.is_some()
     }
 
+    /// 获取语法树的字符串表示（包含每个节点的文本内容，适合人类阅读）
+    pub fn tree_sexp(&self, source: &str) -> Option<String> {
+        fn format_named(node: tree_sitter::Node, source: &str, indent: usize) -> String {
+            let prefix = " ".repeat(indent);
+            let count = node.named_child_count();
+
+            if count == 0 {
+                let text = match node.utf8_text(source.as_bytes()) {
+                    Ok(t) if !t.is_empty() => format!(" {:?}", t),
+                    _ => String::new(),
+                };
+                return format!("{}({}{})", prefix, node.kind(), text);
+            }
+
+            let mut s = format!("{}({}", prefix, node.kind());
+            for i in 0..count {
+                if let Some(child) = node.named_child(i) {
+                    let child_s = format_named(child, source, indent + 2);
+                    match node.field_name_for_named_child(i as u32) {
+                        Some(field) => {
+                            s.push_str(&format!("\n{}  {}: {}", prefix, field, child_s.trim_start()));
+                        }
+                        None => {
+                            s.push_str(&format!("\n{}", child_s));
+                        }
+                    }
+                }
+            }
+            s.push(')');
+            s
+        }
+
+        let tree = self.tree.as_ref()?;
+        Some(format_named(tree.root_node(), source, 0))
+    }
+
     /// 检查解析是否超时
     pub fn is_timeout(&self) -> bool {
         self.parse_timeout

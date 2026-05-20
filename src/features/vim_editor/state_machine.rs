@@ -70,7 +70,7 @@ impl VimEditor {
             VimMode::Normal => self.handle_normal_mode(event.code, ctrl_pressed, shift_pressed),
             VimMode::Insert => self.handle_insert_mode(event.code, ctrl_pressed, shift_pressed),
             VimMode::Select => self.handle_select_mode(event.code, ctrl_pressed, shift_pressed),
-            VimMode::Command => self.handle_command_mode(event.code),
+            VimMode::Command => self.handle_command_mode(event.code, ctrl_pressed, shift_pressed),
         }
 
         self.ensure_cursor_in_view();
@@ -106,7 +106,11 @@ impl VimEditor {
             (KeyCode::Left, false, false) => { self.visual_start = None; self.move_left(); }
             (KeyCode::Char('j'), false, false) => {
                 self.visual_start = None;
-                if self.line_needs_wrapping() {
+                // 检查是否有任何相邻行需要换行（包括当前行、上一行、下一行）
+                let has_wrapping = self.line_needs_wrapping_at_row(self.cursor_row)
+                    || (self.cursor_row > 0 && self.line_needs_wrapping_at_row(self.cursor_row - 1))
+                    || (self.cursor_row + 1 < self.content.len() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
+                if has_wrapping {
                     self.move_down_visual();
                 } else {
                     self.move_down();
@@ -114,7 +118,11 @@ impl VimEditor {
             }
             (KeyCode::Down, false, false) => {
                 self.visual_start = None;
-                if self.line_needs_wrapping() {
+                // 检查是否有任何相邻行需要换行（包括当前行、上一行、下一行）
+                let has_wrapping = self.line_needs_wrapping_at_row(self.cursor_row)
+                    || (self.cursor_row > 0 && self.line_needs_wrapping_at_row(self.cursor_row - 1))
+                    || (self.cursor_row + 1 < self.content.len() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
+                if has_wrapping {
                     self.move_down_visual();
                 } else {
                     self.move_down();
@@ -122,7 +130,11 @@ impl VimEditor {
             }
             (KeyCode::Char('k'), false, false) => {
                 self.visual_start = None;
-                if self.line_needs_wrapping() {
+                // 检查是否有任何相邻行需要换行（包括当前行、上一行、下一行）
+                let has_wrapping = self.line_needs_wrapping_at_row(self.cursor_row)
+                    || (self.cursor_row > 0 && self.line_needs_wrapping_at_row(self.cursor_row - 1))
+                    || (self.cursor_row + 1 < self.content.len() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
+                if has_wrapping {
                     self.move_up_visual();
                 } else {
                     self.move_up();
@@ -130,7 +142,11 @@ impl VimEditor {
             }
             (KeyCode::Up, false, false) => {
                 self.visual_start = None;
-                if self.line_needs_wrapping() {
+                // 检查是否有任何相邻行需要换行（包括当前行、上一行、下一行）
+                let has_wrapping = self.line_needs_wrapping_at_row(self.cursor_row)
+                    || (self.cursor_row > 0 && self.line_needs_wrapping_at_row(self.cursor_row - 1))
+                    || (self.cursor_row + 1 < self.content.len() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
+                if has_wrapping {
                     self.move_up_visual();
                 } else {
                     self.move_up();
@@ -348,15 +364,15 @@ impl VimEditor {
             }
 
             (KeyCode::Char(':'), false, _) => {
-                self.command_prefix = ':';
+                self.line_input.mode = crate::shared::infrastructure::line_input::LineEditMode::Command;
+                self.line_input.activate();
                 self.mode = VimMode::Command;
-                self.command_buffer.clear();
             }
 
             (KeyCode::Char('/'), false, _) => {
-                self.command_prefix = '/';
+                self.line_input.mode = crate::shared::infrastructure::line_input::LineEditMode::Search;
+                self.line_input.activate();
                 self.mode = VimMode::Command;
-                self.command_buffer.clear();
             }
 
             (KeyCode::Char('n'), false, false) => {
@@ -383,27 +399,66 @@ impl VimEditor {
     }
 
     fn handle_insert_mode(&mut self, key: KeyCode, ctrl: bool, _shift: bool) {
+        // 如果补全处于激活状态，优先处理补全相关按键
+        let completion_active = self.completion.is_some();
+
         match (key, ctrl) {
             (KeyCode::Esc, false) => {
-                tracing::debug!("insert: Esc -> Normal");
-                self.commit_revision();
-                self.old_state = None;
-                self.last_edit_position = Some((self.cursor_row, self.cursor_col));
-                self.mode = VimMode::Normal;
+                if completion_active {
+                    // Esc 关闭补全
+                    self.cancel_completion();
+                } else {
+                    tracing::debug!("insert: Esc -> Normal");
+                    self.commit_revision();
+                    self.old_state = None;
+                    self.last_edit_position = Some((self.cursor_row, self.cursor_col));
+                    self.mode = VimMode::Normal;
+                }
             }
             (KeyCode::Char('c'), true) => {
                 tracing::debug!("insert: Ctrl+C -> Normal");
+                self.cancel_completion();
                 self.commit_revision();
                 self.old_state = None;
                 self.last_edit_position = Some((self.cursor_row, self.cursor_col));
                 self.mode = VimMode::Normal;
             }
 
+            (KeyCode::Enter, false) => {
+                if completion_active {
+                    // Enter 确认补全
+                    self.confirm_completion();
+                } else {
+                    self.insert_newline();
+                }
+            }
+            (KeyCode::Tab, false) => {
+                if completion_active {
+                    // Tab 选择下一项
+                    self.select_next_completion();
+                } else {
+                    self.insert_tab();
+                }
+            }
+            (KeyCode::Up, _) => {
+                if completion_active {
+                    // Up 选择上一项
+                    self.select_previous_completion();
+                } else {
+                    self.move_up();
+                }
+            }
+            (KeyCode::Down, _) => {
+                if completion_active {
+                    // Down 选择下一项
+                    self.select_next_completion();
+                } else {
+                    self.move_down();
+                }
+            }
+
             (KeyCode::Char(c), false) => {
                 self.insert_char(c);
-            }
-            (KeyCode::Enter, false) => {
-                self.insert_newline();
             }
             (KeyCode::Backspace, false) => {
                 self.backspace();
@@ -411,16 +466,17 @@ impl VimEditor {
             (KeyCode::Delete, false) => {
                 self.delete_forward();
             }
-            (KeyCode::Tab, false) => {
-                self.insert_tab();
-            }
 
             (KeyCode::Left, _) => self.move_left(),
             (KeyCode::Right, _) => self.move_right(),
-            (KeyCode::Up, _) => self.move_up(),
-            (KeyCode::Down, _) => self.move_down(),
 
             _ => {}
+        }
+
+        // 在按键处理后更新补全状态
+        // 但 Esc 不触发更新（因为已经关闭了）
+        if key != KeyCode::Esc {
+            self.update_completion();
         }
     }
 
@@ -439,14 +495,22 @@ impl VimEditor {
 
             (KeyCode::Char('h'), false, _) | (KeyCode::Left, false, _) => self.move_left(),
             (KeyCode::Char('j'), false, _) | (KeyCode::Down, false, _) => {
-                if self.line_needs_wrapping() {
+                // 检查是否有任何相邻行需要换行
+                let has_wrapping = self.line_needs_wrapping_at_row(self.cursor_row)
+                    || (self.cursor_row > 0 && self.line_needs_wrapping_at_row(self.cursor_row - 1))
+                    || (self.cursor_row + 1 < self.content.len() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
+                if has_wrapping {
                     self.move_down_visual();
                 } else {
                     self.move_down();
                 }
             }
             (KeyCode::Char('k'), false, _) | (KeyCode::Up, false, _) => {
-                if self.line_needs_wrapping() {
+                // 检查是否有任何相邻行需要换行
+                let has_wrapping = self.line_needs_wrapping_at_row(self.cursor_row)
+                    || (self.cursor_row > 0 && self.line_needs_wrapping_at_row(self.cursor_row - 1))
+                    || (self.cursor_row + 1 < self.content.len() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
+                if has_wrapping {
                     self.move_up_visual();
                 } else {
                     self.move_up();
@@ -582,6 +646,12 @@ impl VimEditor {
                 self.delete_visual_no_yank();
                 self.set_insert_mode();
                 self.visual_start = None;
+            }
+
+            (KeyCode::Char(':'), false, _) => {
+                self.line_input.mode = crate::shared::infrastructure::line_input::LineEditMode::Command;
+                self.line_input.activate();
+                self.mode = VimMode::Command;
             }
 
             _ => {}

@@ -160,13 +160,15 @@ pub fn invert_changeset(cs: &ChangeSet, original: &str) -> ChangeSet {
     }
 }
 
-/// 事务：变更集 + 光标/选区信息
+/// 事务：变更集 + 光标/选区/搜索信息
 #[derive(Debug, Clone)]
 pub struct Transaction {
     pub changeset: ChangeSet,
     pub cursor_row: usize,
     pub cursor_col: usize,
     pub visual_start: Option<(usize, usize)>,
+    pub search_matches: Vec<(usize, usize, usize)>,
+    pub current_match_index: Option<usize>,
 }
 
 impl Transaction {
@@ -177,11 +179,14 @@ impl Transaction {
             cursor_row: 0,
             cursor_col: 0,
             visual_start: None,
+            search_matches: Vec::new(),
+            current_match_index: None,
         }
     }
 
-    /// 将事务应用到 `Vec<String>` 内容
-    pub fn apply(&self, content: &mut Vec<String>, cursor_row: &mut usize, cursor_col: &mut usize, visual_start: &mut Option<(usize, usize)>) {
+    /// 将事务应用到 `Vec<String>` 内容，同时恢复光标/选区/搜索状态
+    pub fn apply(&self, content: &mut Vec<String>, cursor_row: &mut usize, cursor_col: &mut usize, visual_start: &mut Option<(usize, usize)>,
+                 search_matches: &mut Vec<(usize, usize, usize)>, current_match_index: &mut Option<usize>) {
         let old_str = content.join("\n");
         let new_str = self.changeset.apply_to_string(&old_str);
 
@@ -195,6 +200,8 @@ impl Transaction {
         let row_len = content[*cursor_row].chars().count();
         *cursor_col = self.cursor_col.min(row_len);
         *visual_start = self.visual_start;
+        *search_matches = self.search_matches.clone();
+        *current_match_index = self.current_match_index;
     }
 }
 

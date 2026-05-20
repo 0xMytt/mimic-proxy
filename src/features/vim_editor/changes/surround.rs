@@ -1,4 +1,4 @@
-use super::range::{Direction, Range};
+use super::range::{total_chars_with_newlines, Direction, Range};
 
 const PAIRS: [(char, char); 13] = [
     ('(', ')'),
@@ -33,7 +33,7 @@ pub fn get_pair(ch: char) -> (char, char) {
 }
 
 fn content_char(content: &[String], offset: usize) -> Option<char> {
-    let total = content_len(content);
+    let total = total_chars_with_newlines(content);
     if offset >= total {
         return None;
     }
@@ -44,12 +44,12 @@ fn content_char(content: &[String], offset: usize) -> Option<char> {
             return line.chars().nth(remaining);
         }
         remaining -= line_len;
+        if remaining == 0 {
+            return Some('\n');
+        }
+        remaining -= 1;
     }
     None
-}
-
-fn content_len(content: &[String]) -> usize {
-    content.iter().map(|l| l.chars().count()).sum()
 }
 
 /// 从 pos 向前（左）查找第 n 个 open 字符，考虑嵌套深度
@@ -60,7 +60,7 @@ fn find_nth_open_pair(
     mut pos: usize,
     n: usize,
 ) -> Option<usize> {
-    let total = content_len(content);
+    let total = total_chars_with_newlines(content);
     if pos >= total {
         return None;
     }
@@ -98,7 +98,7 @@ fn find_nth_close_pair(
     mut pos: usize,
     n: usize,
 ) -> Option<usize> {
-    let total = content_len(content);
+    let total = total_chars_with_newlines(content);
     if pos >= total {
         return None;
     }
@@ -144,7 +144,7 @@ fn find_nth_char_backward(content: &[String], ch: char, pos: usize, n: usize) ->
 
 /// 从 pos 向后（右）查找第 n 个指定字符（用于同字符成对，如引号）
 fn find_nth_char_forward(content: &[String], ch: char, pos: usize, n: usize) -> Option<usize> {
-    let total = content_len(content);
+    let total = total_chars_with_newlines(content);
     let mut count = 0usize;
     for i in pos..total {
         if content_char(content, i)? == ch {
@@ -164,7 +164,7 @@ pub fn find_nth_pairs_pos(
     range: Range,
     n: usize,
 ) -> Option<(usize, usize)> {
-    let total = content_len(content);
+    let total = total_chars_with_newlines(content);
     if total < 2 {
         return None;
     }

@@ -1,5 +1,5 @@
-use crate::features::vim_editor::changes::range::{pos_to_offset, offset_to_pos, Range, total_chars};
-use crate::features::vim_editor::changes::textobject::{textobject_word, TextObject};
+use crate::features::vim_editor::changes::range::{pos_to_offset, offset_to_pos, total_chars_with_newlines, Range};
+use crate::features::vim_editor::changes::textobject::{content_char, textobject_word, TextObject};
 use crate::features::vim_editor::changes::chars::{categorize_char, CharCategory, is_word_boundary};
 use super::line_utils;
 use super::html_tag_utils;
@@ -50,7 +50,7 @@ impl VimEditor {
         // 计算当前光标在当前视觉行中的偏移量（0 到 display_width-1）
         let current_visual_line_offset = self.cursor_col % display_width;
 
-        // 计算当前行是否需要换行
+        // 计算当前行是否需要换行，以及当前在第几个视觉行
         let current_line_len = self.get_line_len(self.cursor_row);
         if current_line_len > display_width {
             // 当前行需要换行，在当前行的视觉行之间移动
@@ -58,21 +58,23 @@ impl VimEditor {
 
             if current_visual_line > 0 {
                 // 在当前内容行的上一个视觉行，保持视觉列偏移
-                self.cursor_col = (current_visual_line - 1) * display_width + current_visual_line_offset;
-                self.cursor_col = self.cursor_col.min(current_line_len);
+                let target_col = (current_visual_line - 1) * display_width + current_visual_line_offset;
+                self.cursor_col = target_col.min(current_line_len);
                 return;
             }
-            // current_visual_line == 0，需要跨到上一行
+            // current_visual_line == 0，在当前行的第一个视觉行，需要跨到上一行
         }
 
-        // 当前行不需要换行，或者当前在第一个视觉行，需要跨到上一行
+        // 需要跨到上一行（无论当前行是否需要换行）
         if self.cursor_row > 0 {
             self.cursor_row -= 1;
             let prev_line_len = self.get_line_len(self.cursor_row);
+
             if prev_line_len > display_width {
                 // 上一行需要换行，移动到其最后一个视觉行的相同偏移位置
-                let last_visual_line = (prev_line_len - 1) / display_width;
-                let target_col = last_visual_line * display_width + current_visual_line_offset;
+                let last_visual_line_index = (prev_line_len - 1) / display_width;
+                let last_visual_start = last_visual_line_index * display_width;
+                let target_col = last_visual_start + current_visual_line_offset;
                 self.cursor_col = target_col.min(prev_line_len);
             } else {
                 // 上一行不需要换行，保持视觉列偏移
@@ -92,7 +94,7 @@ impl VimEditor {
         // 计算当前光标在当前视觉行中的偏移量（0 到 display_width-1）
         let current_visual_line_offset = self.cursor_col % display_width;
 
-        // 计算当前行是否需要换行
+        // 计算当前行是否需要换行，以及当前在第几个视觉行
         let current_line_len = self.get_line_len(self.cursor_row);
         if current_line_len > display_width {
             // 当前行需要换行，在当前行的视觉行之间移动
@@ -105,10 +107,10 @@ impl VimEditor {
                 self.cursor_col = target_col.min(current_line_len);
                 return;
             }
-            // current_visual_line == max_visual_line，需要跨到下一行
+            // current_visual_line == max_visual_line，在当前行的最后一个视觉行，需要跨到下一行
         }
 
-        // 当前行不需要换行，或者当前在最后一个视觉行，需要跨到下一行
+        // 需要跨到下一行
         if self.cursor_row + 1 < self.content.len() {
             self.cursor_row += 1;
             let next_line_len = self.get_line_len(self.cursor_row);
@@ -531,7 +533,7 @@ impl VimEditor {
     }
 
     pub(super) fn select_textobject_at(&mut self, short: bool) {
-        let total = total_chars(&self.content);
+        let total = total_chars_with_newlines(&self.content);
         if total == 0 { return; }
         let pos = pos_to_offset(&self.content, self.cursor_row, self.cursor_col);
         if pos >= total { return; }
@@ -545,7 +547,7 @@ impl VimEditor {
     }
 
     pub(super) fn select_word_forward(&mut self, short: bool) {
-        let total = total_chars(&self.content);
+        let total = total_chars_with_newlines(&self.content);
         if total == 0 { return; }
         let pos = pos_to_offset(&self.content, self.cursor_row, self.cursor_col);
         if pos >= total { return; }
@@ -574,7 +576,7 @@ impl VimEditor {
     }
 
     pub(super) fn select_word_backward(&mut self, short: bool) {
-        let total = total_chars(&self.content);
+        let total = total_chars_with_newlines(&self.content);
         if total == 0 { return; }
         let pos = pos_to_offset(&self.content, self.cursor_row, self.cursor_col);
         if pos >= total { return; }
@@ -585,8 +587,21 @@ impl VimEditor {
 
         let (left, right) = if pos <= from {
             if pos == 0 { return; }
+            // 找到前一个单词：跳过空白/换行，寻找真正的单词
             let prev_end = from.saturating_sub(1);
-            let prev_range = textobject_word(&self.content, Range::point(prev_end), TextObject::Inside, !short);
+            let mut search_pos = prev_end;
+            match content_char(&self.content, search_pos).map(categorize_char) {
+                Some(CharCategory::Whitespace | CharCategory::Eol) | None => {
+                    let ws_range = textobject_word(&self.content, Range::point(search_pos), TextObject::Inside, !short);
+                    if ws_range.from() == 0 { return; }
+                    search_pos = ws_range.from().saturating_sub(1);
+                }
+                _ => {}
+            }
+            let prev_range = textobject_word(&self.content, Range::point(search_pos), TextObject::Inside, !short);
+            if prev_range.from() == prev_range.to() {
+                return;
+            }
             (prev_range.from(), prev_range.cursor())
         } else if pos >= cur {
             (from, cur)
@@ -602,7 +617,7 @@ impl VimEditor {
     }
 
     pub(super) fn select_word_end_forward(&mut self, short: bool) {
-        let total = total_chars(&self.content);
+        let total = total_chars_with_newlines(&self.content);
         if total == 0 { return; }
         let pos = pos_to_offset(&self.content, self.cursor_row, self.cursor_col);
         if pos >= total { return; }

@@ -5,7 +5,7 @@
 // 重新导出共享的 View trait 和 PanelFocus
 pub use crate::shared::infrastructure::view::{View, PanelFocus};
 
-// 导出各个视图（旧视图文件保留在磁盘上，但指向 features/ 的版本）
+// 各视图实现已迁移到 features/ 目录，此处仅做重导出
 pub mod http_renderer;
 pub mod layout_utils;
 

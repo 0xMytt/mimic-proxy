@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Paragraph, Wrap, Clear},
     Frame,
 };
 use crossterm::event::{KeyEvent, KeyCode, KeyModifiers};
@@ -380,6 +380,15 @@ impl View for ReplayView {
                                         .borders(Borders::ALL))
                                     .wrap(Wrap { trim: false });
                                 f.render_widget(paragraph, panel_area);
+
+                                // 渲染补全弹窗
+                                if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.editor) {
+                                    f.render_widget(Clear, popup_rect);
+                                    let popup_paragraph = Paragraph::new(popup_lines)
+                                        .block(THEME.popup_block())
+                                        .wrap(Wrap { trim: false });
+                                    f.render_widget(popup_paragraph, popup_rect);
+                                }
                             }
                             DisplayMode::Hex => {
                                 let block = Block::default()
@@ -511,6 +520,17 @@ impl View for ReplayView {
                             .wrap(Wrap { trim: false });
 
                         f.render_widget(request_paragraph, chunks[0]);
+
+                        // 渲染补全弹窗
+                        if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.editor) {
+                            f.render_widget(Clear, popup_rect);
+                            let popup_paragraph = Paragraph::new(popup_lines)
+                                .block(Block::default()
+                                    .borders(Borders::ALL)
+                                    .border_style(THEME.popup_border))
+                                .wrap(Wrap { trim: false });
+                            f.render_widget(popup_paragraph, popup_rect);
+                        }
                     }
                     DisplayMode::Hex => {
                         let block = Block::default()
