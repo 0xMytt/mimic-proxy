@@ -5,8 +5,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use std::sync::Arc;
-use crossterm::event::KeyEvent;
-use crate::infrastructure::{Logger, LogContext, EventBus, AppEvent};
+use crate::shared::infrastructure::{Logger, LogContext, EventBus, AppEvent};
 use crate::terminal::{TerminalEmulator, TerminalContent};
 
 /// 终端服务接口
@@ -21,14 +20,8 @@ pub trait TerminalService: Send + Sync {
     /// 检查终端是否激活
     async fn is_active(&self) -> bool;
 
-    /// 处理按键事件
-    async fn handle_key(&self, key: KeyEvent) -> Result<()>;
-
     /// 发送原始字节到 PTY
     async fn send_bytes(&self, data: Vec<u8>) -> Result<()>;
-
-    /// 发送一行文本到 PTY
-    async fn send_line(&self, line: String) -> Result<()>;
 
     /// 更新终端（读取 PTY 输出）
     ///
@@ -56,17 +49,11 @@ impl TerminalServiceImpl {
         event_bus: EventBus,
     ) -> Result<Self> {
         let emulator = TerminalEmulator::new()?;
-
         Ok(Self {
             logger,
             event_bus,
             emulator: Arc::new(tokio::sync::Mutex::new(emulator)),
         })
-    }
-
-    /// 获取终端模拟器引用（用于渲染）
-    pub fn emulator(&self) -> Arc<tokio::sync::Mutex<TerminalEmulator>> {
-        self.emulator.clone()
     }
 
     /// 设置 ANSI 配色方案
@@ -99,7 +86,7 @@ impl TerminalService for TerminalServiceImpl {
 
         // 发布启动事件
         let _ = self.event_bus.publish(AppEvent::Terminal(
-            crate::infrastructure::events::TerminalEvent::Started {
+            crate::shared::infrastructure::events::TerminalEvent::Started {
                 shell: shell_name.clone(),
             }
         ));
@@ -123,7 +110,7 @@ impl TerminalService for TerminalServiceImpl {
 
         // 发布停止事件
         let _ = self.event_bus.publish(AppEvent::Terminal(
-            crate::infrastructure::events::TerminalEvent::Stopped
+            crate::shared::infrastructure::events::TerminalEvent::Stopped
         ));
 
         Ok(())
@@ -133,18 +120,8 @@ impl TerminalService for TerminalServiceImpl {
         self.emulator.lock().await.is_active()
     }
 
-    async fn handle_key(&self, key: KeyEvent) -> Result<()> {
-        let mut emulator = self.emulator.lock().await;
-        emulator.handle_key_event(key)?;
-        Ok(())
-    }
-
     async fn send_bytes(&self, data: Vec<u8>) -> Result<()> {
         self.emulator.lock().await.send_bytes(&data)
-    }
-
-    async fn send_line(&self, line: String) -> Result<()> {
-        self.emulator.lock().await.send_line(&line)
     }
 
     async fn update(&self) -> Result<bool> {

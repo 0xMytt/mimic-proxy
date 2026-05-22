@@ -1,5 +1,9 @@
 //! 共享数据模型
 //!
-//! 重新导出旧 models 模块，逐步迁移至此
+//! 定义应用程序的核心数据结构
 
-pub use crate::models::*;
+pub mod proxy;
+pub mod history;
+
+pub use proxy::*;
+pub use history::*;

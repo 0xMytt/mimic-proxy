@@ -16,14 +16,6 @@ const PAIRS: [(char, char); 13] = [
     ('|', '|'),
 ];
 
-pub fn is_open_bracket(ch: char) -> bool {
-    PAIRS.iter().any(|(l, _)| *l == ch)
-}
-
-pub fn is_close_bracket(ch: char) -> bool {
-    PAIRS.iter().any(|(_, r)| *r == ch)
-}
-
 pub fn get_pair(ch: char) -> (char, char) {
     PAIRS
         .iter()

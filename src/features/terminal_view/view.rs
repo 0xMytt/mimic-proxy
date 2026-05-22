@@ -10,16 +10,14 @@ use ratatui::{
     Frame,
 };
 use crossterm::event::{KeyEvent, KeyCode, KeyModifiers};
-use std::sync::Arc;
 use anyhow::Result as AnyhowResult;
 
 use crate::{
-    services::TerminalService,
     terminal::TerminalContent,
     shared::infrastructure::theme::THEME,
     shared::infrastructure::view::View,
-    shared::infrastructure::line_input::LineInput,
-    presentation::views::layout_utils,
+    shared::infrastructure::line_input::{LineEditMode, LineInput},
+    shared::layout_utils,
 };
 
 /// 终端焦点模式
@@ -39,7 +37,6 @@ pub enum PendingTerminalAction {
 
 /// 终端视图
 pub struct TerminalView {
-    terminal_service: Arc<dyn TerminalService>,
     scroll_offset: usize,
     show_help: bool,
     cached_content: Option<TerminalContent>,
@@ -57,9 +54,8 @@ pub struct TerminalView {
 }
 
 impl TerminalView {
-    pub fn new(terminal_service: Arc<dyn TerminalService>) -> Self {
+    pub fn new() -> Self {
         Self {
-            terminal_service,
             scroll_offset: 0,
             show_help: false,
             cached_content: None,
@@ -71,8 +67,8 @@ impl TerminalView {
             last_size: None,
             needs_resize: false,
             new_size: None,
-            focus: TerminalFocus::Display,
-            line_input: LineInput::terminal(),
+            focus: TerminalFocus::Input,
+            line_input: LineInput::new(LineEditMode::Terminal),
             scroll_offset_initialized: false,
         }
     }
@@ -223,6 +219,7 @@ impl TerminalView {
         self.content_changed = true;
     }
 
+    #[allow(dead_code)]
     fn toggle_help(&mut self) {
         self.show_help = !self.show_help;
         self.content_changed = true;

@@ -6,10 +6,6 @@ impl VimEditor {
         self.mode.indicator()
     }
 
-    pub fn get_pending_keys(&self) -> &str {
-        &self.pending_keys
-    }
-
     pub(super) fn set_feedback(&mut self, prefix: &str, content: &str) {
         let max_len = 80;
         if content.len() > max_len {

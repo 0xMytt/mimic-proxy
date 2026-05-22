@@ -1,5 +1,9 @@
 //! 共享仓储模块
 //!
-//! 重新导出旧 repository 模块，逐步迁移至此
+//! 提供数据持久化和访问的抽象接口
 
-pub use crate::repository::*;
+pub mod history;
+pub mod config;
+
+pub use history::*;
+pub use config::*;

@@ -16,6 +16,7 @@ fn style_sep() -> Style {
     Style::default().fg(THEME.ansi_bright_black)
 }
 
+#[allow(dead_code)]
 fn style_encoded() -> Style {
     Style::default().fg(THEME.ansi_yellow)
 }

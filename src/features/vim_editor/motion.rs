@@ -342,7 +342,6 @@ impl VimEditor {
 
         if pos == self.cursor_col {
             // 光标在单词上，检查是否已经在单词结尾
-            let current_char = chars[pos];
             let mut end = pos;
             while end + 1 < chars.len() && !is_word_boundary(chars[end], chars[end + 1]) {
                 end += 1;
@@ -361,7 +360,6 @@ impl VimEditor {
         }
 
         // 移动到单词结尾
-        let current_char = chars[pos];
         while pos + 1 < chars.len() && !is_word_boundary(chars[pos], chars[pos + 1]) {
             pos += 1;
         }
@@ -522,28 +520,6 @@ impl VimEditor {
             self.cursor_row = row.min(self.content.len().saturating_sub(1));
             self.cursor_col = col.min(self.get_line_len(self.cursor_row));
         }
-    }
-
-    pub(super) fn find_paragraph_start(&self) -> usize {
-        line_utils::find_paragraph_start(&self.content, self.cursor_row)
-    }
-
-    pub(super) fn find_paragraph_end(&self) -> usize {
-        line_utils::find_paragraph_end(&self.content, self.cursor_row)
-    }
-
-    pub(super) fn select_textobject_at(&mut self, short: bool) {
-        let total = total_chars_with_newlines(&self.content);
-        if total == 0 { return; }
-        let pos = pos_to_offset(&self.content, self.cursor_row, self.cursor_col);
-        if pos >= total { return; }
-
-        let cur_range = textobject_word(&self.content, Range::point(pos), TextObject::Inside, !short);
-        let (sr, sc) = offset_to_pos(&self.content, cur_range.from());
-        let (er, ec) = offset_to_pos(&self.content, cur_range.cursor());
-        self.visual_start = Some((sr, sc));
-        self.cursor_row = er;
-        self.cursor_col = ec;
     }
 
     pub(super) fn select_word_forward(&mut self, short: bool) {

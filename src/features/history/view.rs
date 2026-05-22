@@ -16,13 +16,12 @@ use anyhow::Result as AnyhowResult;
 use chrono::{DateTime, Local};
 
 use crate::{
-    models::HistoryEntry,
+    shared::models::HistoryEntry,
     features::history::HistoryService,
-    shared::http_utils,
     shared::infrastructure::theme::THEME,
-    presentation::views::HttpRenderer,
+    shared::http_utils::renderer::HttpRenderer,
     shared::infrastructure::view::View,
-    shared::infrastructure::line_input::{LineInput, LineEditMode},
+    shared::infrastructure::line_input::LineInput,
 };
 use tracing;
 
@@ -349,11 +348,6 @@ impl FilterModal {
             .collect()
     }
 
-    /// 获取第二页的总行数
-    fn get_checkbox_page_row_count(&self) -> usize {
-        3  // Method, Status, 静态资源过滤
-    }
-
     /// 获取指定行的项目数
     fn get_row_item_count(&self, row: usize) -> usize {
         match row {
@@ -370,7 +364,6 @@ impl FilterModal {
 pub enum ModalType {
     None,
     Filter,
-    Details,
 }
 
 /// 历史记录视图
@@ -379,7 +372,6 @@ pub struct HistoryView {
     state: TableState,
     modal: ModalType,
     filter_modal: FilterModal,
-    details_scroll: usize,
     entries_cache: Vec<HistoryEntry>,
     /// 待处理的操作（跳转到Replay）
     pub pending_replay: bool,
@@ -400,7 +392,6 @@ impl HistoryView {
             state,
             modal: ModalType::None,
             filter_modal: FilterModal::new(),
-            details_scroll: 0,
             entries_cache: Vec::new(),
             pending_replay: false,
             pending_clear: false,
@@ -505,19 +496,10 @@ impl HistoryView {
         self.modal = ModalType::Filter;
     }
 
-    /// 打开详情
-    pub fn open_details(&mut self) {
-        if self.selected_index().is_some() {
-            self.modal = ModalType::Details;
-            self.details_scroll = 0;
-        }
-    }
-
     /// 关闭模态框
     pub fn close_modal(&mut self) {
         self.modal = ModalType::None;
         // 不清除 filter_modal，保留筛选条件
-        self.details_scroll = 0;
     }
 
     /// 清空所有历史记录
@@ -546,41 +528,6 @@ impl HistoryView {
             }
         }
         None
-    }
-
-    /// 获取当前模态框类型
-    pub fn modal(&self) -> ModalType {
-        self.modal
-    }
-
-    /// 获取过滤输入
-    pub fn filter_input(&self) -> &str {
-        &self.filter_modal.text_filter.buffer
-    }
-
-    /// 获取过滤后的条目数
-    pub fn filtered_count(&self) -> usize {
-        self.get_filtered_entries().len()
-    }
-
-    /// 添加过滤字符
-    pub fn add_filter_char(&mut self, c: char) {
-        self.filter_modal.text_filter.handle_key(KeyCode::Char(c), false, false);
-    }
-
-    /// 删除过滤字符
-    pub fn remove_filter_char(&mut self) {
-        self.filter_modal.text_filter.handle_key(KeyCode::Backspace, false, false);
-    }
-
-    /// 向下滚动详情
-    pub fn scroll_details_down(&mut self) {
-        self.details_scroll = self.details_scroll.saturating_add(1);
-    }
-
-    /// 向上滚动详情
-    pub fn scroll_details_up(&mut self) {
-        self.details_scroll = self.details_scroll.saturating_sub(1);
     }
 
     /// 获取过滤后的条目
@@ -1072,105 +1019,6 @@ impl HistoryView {
         f.render_widget(paragraph, popup_area);
     }
 
-    /// 绘制详情模态框
-    fn render_details_modal(&self, f: &mut Frame, area: Rect) {
-        let entries = self.get_filtered_entries();
-        let popup_area = Rect::new(
-            (area.width.saturating_sub(80)) / 2,
-            (area.height.saturating_sub(20)) / 2,
-            80.min(area.width.saturating_sub(4)),
-            20.min(area.height.saturating_sub(4)),
-        );
-
-        // 清除背景区域
-        f.render_widget(Clear, popup_area);
-
-        if let Some(idx) = self.selected_index() {
-            if let Some(entry) = entries.get(idx) {
-                let mut text = vec![
-                    Line::from(vec![
-                        Span::styled("Request Details", THEME.popup_title),
-                    ]),
-                    Line::from(""),
-                    Line::from(vec![
-                        Span::styled("Method:    ", THEME.label),
-                        Span::styled(&entry.method, THEME.get_method_style(&entry.method)),
-                        Span::raw("  "),
-                        Span::styled(
-                            format!("Status: {}", if entry.dropped {
-                                "drop".to_string()
-                            } else {
-                                entry.status.map_or("pend".to_string(), |s| s.to_string())
-                            }),
-                            THEME.get_status_style(entry.status.unwrap_or(0))
-                        ),
-                    ]),
-                    Line::from(vec![
-                        Span::styled("URL:       ", THEME.label),
-                        Span::styled(&entry.url, THEME.value),
-                    ]),
-                    Line::from(vec![
-                        Span::styled("Host:      ", THEME.label),
-                        Span::styled(&entry.host, THEME.value),
-                    ]),
-                    Line::from(vec![
-                        Span::styled("Path:      ", THEME.label),
-                        Span::styled(&entry.path, THEME.value),
-                    ]),
-                ];
-
-                // 加载请求内容
-                let body_data = http_utils::decompress_body_from_headers(
-                    &entry.request_body, &entry.request_headers,
-                );
-                let query_part = if entry.query_string.is_empty() {
-                    String::new()
-                } else {
-                    format!("?{}", entry.query_string)
-                };
-                let request_text = HttpRenderer::format_request_for_edit(
-                    &entry.method,
-                    &format!("{}{}", entry.path, query_part),
-                    &entry.request_headers,
-                    &body_data,
-                );
-                text.push(Line::from(""));
-                for line in request_text.lines().take(10) {
-                    text.push(Line::from(line.to_string()));
-                }
-                if request_text.lines().count() > 10 {
-                    text.push(Line::from(vec![
-                        Span::styled(format!("... ({} more lines)", request_text.lines().count() - 10), THEME.secondary),
-                    ]));
-                }
-
-                text.push(Line::from(""));
-                text.push(Line::from(""));
-                text.push(Line::from(vec![
-                    Span::styled("Esc", THEME.highlight),
-                    Span::raw(" - Close  "),
-                    Span::styled("↑/↓", THEME.highlight),
-                    Span::raw(" or "),
-                    Span::styled("J/K", THEME.highlight),
-                    Span::raw(" - Scroll"),
-                ]));
-
-                let paragraph = Paragraph::new(text)
-                    .block(
-                        Block::default()
-                            .style(Style::default().bg(THEME.popup_bg))
-                            .title(" Details ")
-                            .title_style(THEME.popup_title)
-                            .borders(Borders::ALL)
-                            .border_style(THEME.popup_border)
-                    )
-                    .wrap(Wrap { trim: true })
-                    .scroll((self.details_scroll as u16, 0));
-
-                f.render_widget(paragraph, popup_area);
-            }
-        }
-    }
 }
 
 impl View for HistoryView {
@@ -1318,10 +1166,7 @@ impl View for HistoryView {
                     _ => {}
                 }
             }
-            ModalType::Details => {
-                // 这个模式现在不再使用，直接关闭
-                self.close_modal();
-            }
+
         }
         Ok(())
     }

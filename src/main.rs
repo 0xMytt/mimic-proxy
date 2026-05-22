@@ -6,30 +6,20 @@
 //! - Data Access Layer (数据访问层): 数据持久化、仓储
 //! - Infrastructure Layer (基础设施层): 日志、事件、配置
 
-mod shared;
-mod infrastructure;
-mod models;
-mod repository;
-mod services;
-mod presentation;
-mod terminal;
-mod features;
-mod app;
-
 use anyhow::Result;
 use std::sync::Arc;
 use clap::Parser;
-use infrastructure::logging::{Logger, LogLevel, LogContext};
-use infrastructure::logging::config::LogConfig;
-use infrastructure::logging::r#impl::{AppLogger, LogStore};
-use infrastructure::logging::layer::TuiLogLayer;
-use infrastructure::events::EventBus;
-use infrastructure::config::ConfigManager;
-use repository::{HistoryRepository, MemoryHistoryRepository, ConfigRepository, MemoryConfigRepository};
-use services::{TerminalService, TerminalServiceImpl};
-use crate::features::proxy::{ProxyService, ProxyServiceImpl};
-use crate::features::history::{HistoryService, HistoryServiceImpl};
-use shared::infrastructure::theme::THEME;
+use mimic::shared::infrastructure::logging::{Logger, LogLevel, LogContext};
+use mimic::shared::infrastructure::logging::config::LogConfig;
+use mimic::shared::infrastructure::logging::r#impl::{AppLogger, LogStore};
+use mimic::shared::infrastructure::logging::layer::TuiLogLayer;
+use mimic::shared::infrastructure::events::EventBus;
+use mimic::shared::infrastructure::config::ConfigManager;
+use mimic::shared::repository::{HistoryRepository, MemoryHistoryRepository, ConfigRepository, MemoryConfigRepository};
+use mimic::features::terminal_view::{TerminalService, TerminalServiceImpl};
+use mimic::features::proxy::{ProxyService, ProxyServiceImpl};
+use mimic::features::history::{HistoryService, HistoryServiceImpl};
+use mimic::shared::infrastructure::theme::THEME;
 use tracing_subscriber::{Registry, layer::SubscriberExt};
 
 /// Mimic HTTP Proxy — 轻量级 HTTP 拦截代理
@@ -210,7 +200,7 @@ async fn main() -> Result<()> {
     let proxy_service_check = proxy_service.clone();
     while startup_retries < 20 {
         let status = proxy_service_check.status().await;
-        if matches!(status, crate::models::ProxyStatus::Running) {
+        if matches!(status, mimic::shared::models::ProxyStatus::Running) {
             break;
         }
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
@@ -218,11 +208,11 @@ async fn main() -> Result<()> {
     }
 
     let final_status = proxy_service.status().await;
-    if !matches!(final_status, crate::models::ProxyStatus::Running) {
+    if !matches!(final_status, mimic::shared::models::ProxyStatus::Running) {
         app_logger.warn(&app_ctx, format_args!("Proxy service may not have started properly"));
     }
 
-    match app::run(
+    match mimic::app::run(
         event_bus,
         log_store,
         app_logger.clone(),

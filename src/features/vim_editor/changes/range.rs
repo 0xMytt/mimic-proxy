@@ -38,11 +38,6 @@ pub fn offset_to_pos(content: &[String], offset: usize) -> (usize, usize) {
     }
 }
 
-/// 获取内容的总字符数（不包括换行符）
-pub fn total_chars(content: &[String]) -> usize {
-    content.iter().map(|l| l.chars().count()).sum()
-}
-
 /// 获取内容的总字符数（包括换行符）
 pub fn total_chars_with_newlines(content: &[String]) -> usize {
     if content.is_empty() {
@@ -84,86 +79,11 @@ impl Range {
     }
 
     #[inline]
-    pub fn len(&self) -> usize {
-        self.to() - self.from()
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.anchor == self.head
-    }
-
-    #[inline]
     pub fn direction(&self) -> Direction {
         if self.head < self.anchor {
             Direction::Backward
         } else {
             Direction::Forward
-        }
-    }
-
-    pub fn flip(&self) -> Self {
-        Self {
-            anchor: self.head,
-            head: self.anchor,
-            old_visual_position: self.old_visual_position,
-        }
-    }
-
-    pub fn with_direction(self, direction: Direction) -> Self {
-        if self.direction() == direction {
-            self
-        } else {
-            self.flip()
-        }
-    }
-
-    pub fn overlaps(&self, other: &Self) -> bool {
-        self.from() == other.from()
-            || (self.to() > other.from() && other.to() > self.from())
-    }
-
-    #[inline]
-    pub fn contains_range(&self, other: &Self) -> bool {
-        self.from() <= other.from() && self.to() >= other.to()
-    }
-
-    pub fn contains(&self, pos: usize) -> bool {
-        self.from() <= pos && pos < self.to()
-    }
-
-    /// Extend the range to cover at least `from` `to`.
-    pub fn extend(&self, from: usize, to: usize) -> Self {
-        debug_assert!(from <= to);
-        if self.anchor <= self.head {
-            Self {
-                anchor: self.anchor.min(from),
-                head: self.head.max(to),
-                old_visual_position: None,
-            }
-        } else {
-            Self {
-                anchor: self.anchor.max(to),
-                head: self.head.min(from),
-                old_visual_position: None,
-            }
-        }
-    }
-
-    /// Returns a range that encompasses both input ranges.
-    pub fn merge(&self, other: Self) -> Self {
-        if self.anchor > self.head && other.anchor > other.head {
-            Range {
-                anchor: self.anchor.max(other.anchor),
-                head: self.head.min(other.head),
-                old_visual_position: None,
-            }
-        } else {
-            Range {
-                anchor: self.from().min(other.from()),
-                head: self.to().max(other.to()),
-                old_visual_position: None,
-            }
         }
     }
 
@@ -174,12 +94,6 @@ impl Range {
         } else {
             self.head
         }
-    }
-
-    /// 获取行号（基于 content）
-    pub fn cursor_line(&self, content: &[String]) -> usize {
-        let (row, _) = offset_to_pos(content, self.cursor());
-        row
     }
 }
 

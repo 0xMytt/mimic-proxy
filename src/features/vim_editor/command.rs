@@ -98,12 +98,6 @@ impl VimEditor {
         }
     }
 
-    // Note: add_to_history is now handled by line_input.add_to_history()
-    // This method is kept for compatibility but delegates to line_input
-    fn add_to_history(&mut self, _cmd: &str) {
-        self.line_input.add_to_history();
-    }
-
     fn execute_search(&mut self, query: &str) {
         self.search_matches.clear();
         self.current_match_index = None;

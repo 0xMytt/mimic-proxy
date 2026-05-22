@@ -33,7 +33,7 @@ impl EditorRenderer {
         let (start_real_row, _visual_offset) = editor.visual_to_real_row(scroll_visual_row);
 
         // 计算需要渲染的真实行范围（多渲染一些以确保填满可见区域）
-        let mut current_visual_row = scroll_visual_row;
+        let _current_visual_row = scroll_visual_row;
         let mut current_real_row = start_real_row;
         let mut rendered_visual_lines = 0;
 
@@ -612,11 +612,6 @@ impl EditorRenderer {
         }
     }
 
-    /// 渲染普通行（无语法高亮）
-    fn render_plain_line(editor: &VimEditor, row: usize, line: &str) -> Vec<Span<'static>> {
-        Self::render_line_with_modifiers(editor, row, line, THEME.value)
-    }
-
     /// 对字符级 spans 应用跳转标签 / 选择 / 搜索高亮修饰
     fn apply_span_modifiers(editor: &VimEditor, row: usize, spans: &mut Vec<Span<'static>>) {
         let candidates = editor.get_jump_label_candidates();
@@ -723,22 +718,6 @@ impl EditorRenderer {
         wrapped_lines
     }
 
-    /// 将长行分割成多个子行，每行最多 visible_width 个字符
-    ///
-    /// 返回多个 Line，每个 Line 包含一部分字符
-    fn truncate_line_spans(spans: Vec<Span<'static>>, visible_width: usize) -> Vec<Span<'static>> {
-        let line_len = spans.len();
-
-        // 如果行长度小于等于可见宽度，不需要分割
-        if line_len <= visible_width {
-            return spans;
-        }
-
-        // 创建新的 spans 数组，包含所有字符（不截断）
-        // ratatui 会自动处理换行
-        spans
-    }
-
     /// 在已有的字符片段序列上应用光标样式
     fn apply_cursor_to_line(editor: &VimEditor, spans: &mut Vec<Span<'static>>) {
         let col = editor.cursor_col();
@@ -770,10 +749,6 @@ impl EditorRenderer {
             }
             spans.push(Span::styled(" ", Self::get_cursor_style(editor)));
         }
-    }
-
-    fn get_method_style(method: &str) -> Style {
-        THEME.get_method_style(method)
     }
 
     /// 高亮 URL 中的参数部分

@@ -6,6 +6,7 @@ pub mod infrastructure;
 pub mod models;
 pub mod repository;
 pub mod http_utils;
-pub mod hex_viewer;
+pub mod layout_utils;
 
 pub use infrastructure::{View, PanelFocus};
+pub use http_utils::renderer::HttpRenderer;

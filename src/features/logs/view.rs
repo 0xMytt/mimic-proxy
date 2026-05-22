@@ -13,7 +13,7 @@ use std::sync::Arc;
 use anyhow::Result as AnyhowResult;
 
 use crate::{
-    infrastructure::logging::r#impl::LogStore,
+    shared::infrastructure::logging::r#impl::LogStore,
     shared::infrastructure::theme::THEME,
     shared::infrastructure::view::View,
 };

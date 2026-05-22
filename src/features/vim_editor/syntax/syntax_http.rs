@@ -13,6 +13,7 @@ use ratatui::style::Style;
 use tree_sitter_http::LANGUAGE as HTTP_LANGUAGE;
 use tree_sitter::StreamingIterator;
 
+#[allow(dead_code)]
 const PARSE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// HTTP 语言的语法高亮包装器
@@ -293,6 +294,7 @@ impl HttpSyntax {
             .map_err(|e| anyhow::anyhow!("Failed to create highlight query: {:?}", e))
     }
 
+    #[allow(dead_code)]
     fn generate_edits(old_source: &str, new_source: &str) -> Vec<tree_sitter::InputEdit> {
         // 简单实现：将整个文本替换
         // TODO: 实现更精细的差异计算
@@ -333,6 +335,7 @@ pub struct BodyHighlighter<'a> {
     /// Content-Type（决定使用哪种语法解析器）
     content_type: String,
     /// 当前已计算到的行号
+    #[allow(dead_code)]
     current_line: usize,
     /// 缓存已计算的高亮结果（按行索引）
     cache: HashMap<usize, Vec<Span<'static>>>,
@@ -398,7 +401,12 @@ impl<'a> BodyHighlighter<'a> {
             // 使用 tree-sitter 一次性解析所有行
             let lines = super::highlight_body(&self.content_type, self.source);
             for (i, line) in lines.into_iter().enumerate() {
-                self.cache.insert(i, line.into_iter().map(|s| s).collect());
+                let char_spans: Vec<Span<'static>> = line.into_iter().flat_map(|s| {
+                    let text = s.content.into_owned();
+                    let style = s.style;
+                    text.chars().map(move |c| Span::styled(c.to_string(), style)).collect::<Vec<_>>()
+                }).collect();
+                self.cache.insert(i, char_spans);
             }
         } else {
             // 对于其他格式（form/plain），逐行解析
@@ -406,7 +414,11 @@ impl<'a> BodyHighlighter<'a> {
             let spans = if self.content_type.contains("x-www-form-urlencoded") {
                 self.compute_form_line(line)
             } else {
-                vec![Span::styled(line.to_string(), Style::default().fg(crate::shared::infrastructure::theme::THEME.body_light_gray))]
+                let style = Style::default().fg(crate::shared::infrastructure::theme::THEME.body_light_gray);
+                let char_spans: Vec<Span<'static>> = line.chars()
+                    .map(|c| Span::styled(c.to_string(), style))
+                    .collect();
+                char_spans
             };
             self.cache.insert(line_idx, spans);
         }

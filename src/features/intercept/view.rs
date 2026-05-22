@@ -14,13 +14,14 @@ use anyhow::Result as AnyhowResult;
 use std::sync::Arc;
 
 use crate::{
-    models::RequestInfo,
+    shared::models::RequestInfo,
     features::proxy::InterceptQueue,
     features::vim_editor::{VimEditor, VimMode, EditorRenderer},
-    shared::hex_viewer,
+    shared::http_utils::hex,
     shared::http_utils,
     shared::infrastructure::theme::THEME,
-    presentation::views::{HttpRenderer, layout_utils},
+    shared::http_utils::renderer::HttpRenderer,
+    shared::layout_utils,
     shared::infrastructure::view::View,
 };
 use tracing;
@@ -45,7 +46,7 @@ pub struct InterceptView {
     /// Vim 编辑器
     editor: VimEditor,
     /// 当前拦截的请求
-    current_request: Option<crate::services::InterceptedRequest>,
+    current_request: Option<crate::features::proxy::InterceptedRequest>,
     /// 内容滚动偏移
     scroll_offset: usize,
     /// 显示帮助
@@ -87,7 +88,7 @@ impl InterceptView {
     }
 
     /// 设置当前请求
-    pub fn set_request(&mut self, request: crate::services::InterceptedRequest) {
+    pub fn set_request(&mut self, request: crate::features::proxy::InterceptedRequest) {
         // Reconstruct full HTTP bytes for hex mode
         let entry = &request.entry;
         let query_part = if request.request_info.query_string.is_empty() {
@@ -216,7 +217,7 @@ impl InterceptView {
     }
 
     /// 获取当前请求信息的引用（用于修改后转发）
-    pub fn current_request_info(&self) -> Option<crate::models::RequestInfo> {
+    pub fn current_request_info(&self) -> Option<crate::shared::models::RequestInfo> {
         self.current_request.as_ref().map(|r| r.request_info.clone())
     }
 
@@ -376,7 +377,7 @@ impl View for InterceptView {
                     let block = Block::default()
                         .title(" Intercepted Request [Hex] ")
                         .borders(Borders::ALL);
-                    hex_viewer::render_hex_panel(
+                    hex::render_hex_panel(
                         f, editor_area,
                         &self.reconstructed_request,
                         self.hex_cursor,

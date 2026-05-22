@@ -474,17 +474,17 @@ impl Theme {
         Style::default().fg(self.get_status_color(status))
     }
 
-    pub fn get_log_level_color(&self, level: &crate::infrastructure::logging::LogLevel) -> Color {
+    pub fn get_log_level_color(&self, level: &crate::shared::infrastructure::logging::LogLevel) -> Color {
         match level {
-            crate::infrastructure::logging::LogLevel::Error => self.log_error.fg.unwrap_or(self.ansi_red),
-            crate::infrastructure::logging::LogLevel::Warn => self.log_warn.fg.unwrap_or(self.ansi_yellow),
-            crate::infrastructure::logging::LogLevel::Info => self.log_info.fg.unwrap_or(self.ansi_green),
-            crate::infrastructure::logging::LogLevel::Debug => self.log_debug.fg.unwrap_or(self.ansi_bright_black),
-            crate::infrastructure::logging::LogLevel::Trace => self.log_trace.fg.unwrap_or(self.ansi_bright_black),
+            crate::shared::infrastructure::logging::LogLevel::Error => self.log_error.fg.unwrap_or(self.ansi_red),
+            crate::shared::infrastructure::logging::LogLevel::Warn => self.log_warn.fg.unwrap_or(self.ansi_yellow),
+            crate::shared::infrastructure::logging::LogLevel::Info => self.log_info.fg.unwrap_or(self.ansi_green),
+            crate::shared::infrastructure::logging::LogLevel::Debug => self.log_debug.fg.unwrap_or(self.ansi_bright_black),
+            crate::shared::infrastructure::logging::LogLevel::Trace => self.log_trace.fg.unwrap_or(self.ansi_bright_black),
         }
     }
 
-    pub fn get_log_level_style(&self, level: &crate::infrastructure::logging::LogLevel) -> Style {
+    pub fn get_log_level_style(&self, level: &crate::shared::infrastructure::logging::LogLevel) -> Style {
         Style::default().fg(self.get_log_level_color(level))
     }
 

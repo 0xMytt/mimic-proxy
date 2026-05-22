@@ -122,31 +122,6 @@ pub fn find_word_end(content: &[String], row: usize, col: usize) -> usize {
     pos
 }
 
-/// 获取指定位置的单词内容
-pub fn get_word_at_position(content: &[String], row: usize, col: usize) -> String {
-    if row >= content.len() {
-        return String::new();
-    }
-
-    let line = &content[row];
-    let chars: Vec<char> = line.chars().collect();
-
-    if col >= chars.len() {
-        return String::new();
-    }
-
-    let mut word = String::new();
-    for i in col..chars.len().min(col + 50) {
-        if is_short_word_char(chars[i]) {
-            word.push(chars[i]);
-        } else {
-            break;
-        }
-    }
-
-    word
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

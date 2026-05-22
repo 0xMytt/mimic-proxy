@@ -25,39 +25,20 @@ impl CompletionItem {
         }
     }
 
-    fn with_insert_text(mut self, insert_text: impl Into<String>) -> Self {
-        self.insert_text = insert_text.into();
-        self
-    }
-}
-
-/// 补全类型
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CompletionKind {
-    /// Header name 补全
-    HeaderName,
-    /// Header value补全
-    HeaderValue { header_name: String },
 }
 
 /// 补全状态
 #[derive(Debug, Clone)]
 pub struct CompletionState {
-    /// 补全类型
-    pub kind: CompletionKind,
     /// 候选项列表
     pub items: Vec<CompletionItem>,
     /// 当前选中的索引
     pub selected_index: usize,
-    /// 补全触发的行
-    pub trigger_line: usize,
-    /// 补全触发的列
-    pub trigger_col: usize,
 }
 
 impl CompletionState {
     /// 触发 Header name 补全
-    pub fn trigger_header_name(prefix: &str, line: usize, col: usize) -> Option<Self> {
+    pub fn trigger_header_name(prefix: &str, _line: usize, _col: usize) -> Option<Self> {
         if prefix.is_empty() {
             return None;
         }
@@ -74,16 +55,13 @@ impl CompletionState {
         }
 
         Some(Self {
-            kind: CompletionKind::HeaderName,
             items,
             selected_index: 0,
-            trigger_line: line,
-            trigger_col: col,
         })
     }
 
     /// 触发 Header value 补全
-    pub fn trigger_header_value(header_name: &str, prefix: &str, line: usize, col: usize) -> Option<Self> {
+    pub fn trigger_header_value(header_name: &str, prefix: &str, _line: usize, _col: usize) -> Option<Self> {
         let completions = get_header_value_completions(header_name);
         if completions.is_empty() {
             return None;
@@ -114,11 +92,8 @@ impl CompletionState {
         };
 
         Some(Self {
-            kind: CompletionKind::HeaderValue { header_name: header_name.to_string() },
             items,
             selected_index: 0,
-            trigger_line: line,
-            trigger_col: col,
         })
     }
 

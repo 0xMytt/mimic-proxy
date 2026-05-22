@@ -17,16 +17,13 @@ pub enum Operation {
 #[derive(Debug, Clone)]
 pub struct ChangeSet {
     pub operations: Vec<Operation>,
-    /// 应用此变更集所需的源文档长度（字符数）
-    pub expected_len: usize,
 }
 
 impl ChangeSet {
     /// 创建空变更集（无操作）
-    pub fn new(expected_len: usize) -> Self {
+    pub fn new() -> Self {
         Self {
             operations: Vec::new(),
-            expected_len,
         }
     }
 
@@ -82,7 +79,7 @@ pub fn build_changeset(old: &str, new: &str) -> ChangeSet {
     let new_len = new_chars.len();
 
     if old_len == 0 && new_len == 0 {
-        return ChangeSet::new(0);
+        return ChangeSet::new();
     }
 
     // 找公共前缀
@@ -124,7 +121,6 @@ pub fn build_changeset(old: &str, new: &str) -> ChangeSet {
 
     ChangeSet {
         operations: ops,
-        expected_len: old_len,
     }
 }
 
@@ -156,7 +152,6 @@ pub fn invert_changeset(cs: &ChangeSet, original: &str) -> ChangeSet {
 
     ChangeSet {
         operations: ops,
-        expected_len: cs.result_len(),
     }
 }
 
@@ -175,7 +170,7 @@ impl Transaction {
     /// 创建空事务（无变更）
     pub fn empty() -> Self {
         Self {
-            changeset: ChangeSet::new(0),
+            changeset: ChangeSet::new(),
             cursor_row: 0,
             cursor_col: 0,
             visual_start: None,

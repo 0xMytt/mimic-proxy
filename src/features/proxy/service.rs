@@ -16,13 +16,13 @@ use std::sync::Arc;
 use tokio::sync::{RwLock, oneshot};
 use moka::sync::Cache;
 
-use crate::infrastructure::{
+use crate::shared::infrastructure::{
     Logger, LogContext, EventBus, AppEvent,
-    proxy::{MitmProxyEngine, ProxyClient, create_ca_issuer, RemoteAddr},
+    proxy_engine::{MitmProxyEngine, ProxyClient, create_ca_issuer, RemoteAddr},
 };
-use crate::models::{RequestInfo, ResponseInfo, ProxyStatus, HistoryEntry};
-use crate::repository::HistoryRepository;
-use crate::services::InterceptQueue;
+use crate::shared::models::{RequestInfo, ResponseInfo, ProxyStatus, HistoryEntry};
+use crate::shared::repository::HistoryRepository;
+use crate::features::proxy::{InterceptQueue, InterceptedRequest, InterceptAction};
 
 /// 代理服务接口
 #[async_trait]
@@ -55,7 +55,7 @@ pub trait ProxyService: Send + Sync {
     async fn get_intercept_queue(&self) -> Option<Arc<InterceptQueue>>;
 
     /// 获取下一个被拦截的请求
-    async fn get_next_intercepted(&self) -> Option<crate::services::InterceptedRequest>;
+    async fn get_next_intercepted(&self) -> Option<InterceptedRequest>;
 
     /// 获取 CA 证书 PEM
     async fn get_ca_cert(&self) -> Option<String>;
@@ -80,7 +80,7 @@ pub struct ProxyServiceImpl {
     /// CA 证书签发者
     root_issuer: Option<Arc<rcgen::Issuer<'static, rcgen::KeyPair>>>,
     /// 证书缓存
-    cert_cache: Option<Cache<String, crate::infrastructure::proxy::tls::CertifiedKeyDer>>,
+    cert_cache: Option<Cache<String, crate::shared::infrastructure::proxy_engine::tls::CertifiedKeyDer>>,
     /// 代理客户端
     client: Arc<ProxyClient>,
     /// CA 证书 PEM
@@ -227,19 +227,19 @@ impl ProxyService for ProxyServiceImpl {
 
                         if let Some(tx) = tx {
                             match action {
-                                crate::services::InterceptAction::Forward(request_info) => {
+                                InterceptAction::Forward(request_info) => {
                                     logger_clone.debug(&ctx, format_args!("Forwarding: {} {}", request_info.method, request_info.url));
                                     let result = Self::execute_forward(&client_clone, request_info.clone()).await;
                                     let _ = tx.send(result.map(|res| (res, None)));
                                 }
-                                crate::services::InterceptAction::Drop => {
+                                InterceptAction::Drop => {
                                     logger_clone.debug(&ctx, format_args!("Dropping: {}", request_id));
 
                                     // 不发送响应，直接关闭 channel
                                     // 这样 response_rx.await 会返回 Err，handle_request 中的错误处理会处理这种情况
                                     drop(tx);
                                 }
-                                crate::services::InterceptAction::ModifyAndForward(request_info) => {
+                                InterceptAction::ModifyAndForward(request_info) => {
                                     logger_clone.debug(&ctx, format_args!("Modify & Forward: {} {}", request_info.method, request_info.url));
                                     let result = Self::execute_forward(&client_clone, request_info.clone()).await;
                                     let _ = tx.send(result.map(|res| (res, Some(request_info.clone()))));
@@ -314,7 +314,7 @@ impl ProxyService for ProxyServiceImpl {
 
         // 发布启动事件
         let _ = self.event_bus.publish(AppEvent::Proxy(
-            crate::infrastructure::events::ProxyEvent::Started {
+            crate::shared::infrastructure::events::ProxyEvent::Started {
                 addr: bind_addr,
             }
         ));
@@ -342,7 +342,7 @@ impl ProxyService for ProxyServiceImpl {
 
         // 发布停止事件
         let _ = self.event_bus.publish(AppEvent::Proxy(
-            crate::infrastructure::events::ProxyEvent::Stopped
+            crate::shared::infrastructure::events::ProxyEvent::Stopped
         ));
 
         Ok(())
@@ -365,7 +365,7 @@ impl ProxyService for ProxyServiceImpl {
 
         // 发布拦截状态变更事件
         let _ = self.event_bus.publish(AppEvent::Proxy(
-            crate::infrastructure::events::ProxyEvent::InterceptStateChanged { enabled }
+            crate::shared::infrastructure::events::ProxyEvent::InterceptStateChanged { enabled }
         ));
 
         Ok(())
@@ -429,7 +429,7 @@ impl ProxyService for ProxyServiceImpl {
         Some(self.intercept_queue.clone())
     }
 
-    async fn get_next_intercepted(&self) -> Option<crate::services::InterceptedRequest> {
+    async fn get_next_intercepted(&self) -> Option<InterceptedRequest> {
         self.intercept_queue.get_next().await
     }
 
@@ -523,7 +523,7 @@ impl ProxyServiceImpl {
 
         // 发布请求捕获事件
         let _ = event_bus.publish(AppEvent::Proxy(
-            crate::infrastructure::events::ProxyEvent::RequestCaptured {
+            crate::shared::infrastructure::events::ProxyEvent::RequestCaptured {
                 id: request_id.clone(),
                 method: method.clone(),
                 url: url.clone(),
@@ -547,12 +547,12 @@ impl ProxyServiceImpl {
 
             // 发布历史记录添加事件
             let _ = event_bus.publish(AppEvent::History(
-                crate::infrastructure::events::HistoryEvent::EntryAdded { id: request_id.clone() }
+                crate::shared::infrastructure::events::HistoryEvent::EntryAdded { id: request_id.clone() }
             ));
 
             // 发布拦截事件
             let _ = event_bus.publish(AppEvent::Proxy(
-                crate::infrastructure::events::ProxyEvent::RequestIntercepted {
+                crate::shared::infrastructure::events::ProxyEvent::RequestIntercepted {
                     id: request_id.clone()
                 }
             ));
@@ -639,7 +639,7 @@ impl ProxyServiceImpl {
 
             // 发布历史记录添加事件
             let _ = event_bus.publish(AppEvent::History(
-                crate::infrastructure::events::HistoryEvent::EntryAdded { id: request_id.clone() }
+                crate::shared::infrastructure::events::HistoryEvent::EntryAdded { id: request_id.clone() }
             ));
 
             // 不拦截，直接转发
@@ -717,7 +717,7 @@ impl ProxyServiceImpl {
 
             // 发布更新事件
             let _ = event_bus.publish(AppEvent::History(
-                crate::infrastructure::events::HistoryEvent::EntryUpdated { id: request_id.to_string() }
+                crate::shared::infrastructure::events::HistoryEvent::EntryUpdated { id: request_id.to_string() }
             ));
         }
 

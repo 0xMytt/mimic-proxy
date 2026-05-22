@@ -359,7 +359,7 @@ fn find_word_boundary(
 
     // 调试：输出查找参数
     let (row, col) = offset_to_pos(content, pos);
-    if let Some(line) = content.get(row) {
+    if content.get(row).is_some() {
         tracing::debug!("find_word_boundary: row={}, col={}, pos={}, direction={:?}, long={}",
             row, col, pos, direction, long);
     }
@@ -492,15 +492,6 @@ pub fn textobject_pair_surround(
     count: usize,
 ) -> Range {
     textobject_pair_surround_impl(content, range, textobject, Some(ch), count)
-}
-
-pub fn textobject_pair_surround_closest(
-    content: &[String],
-    range: Range,
-    textobject: TextObject,
-    count: usize,
-) -> Range {
-    textobject_pair_surround_impl(content, range, textobject, None, count)
 }
 
 fn textobject_pair_surround_impl(

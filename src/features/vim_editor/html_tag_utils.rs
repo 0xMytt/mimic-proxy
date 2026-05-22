@@ -314,7 +314,7 @@ fn extract_full_tag_info(content: &[String], row: usize, col: usize) -> Option<T
     }
 
     // 解析属性
-    let mut attributes = HashMap::new();
+    let attributes = HashMap::new();
     let mut end_col = pos;
     let mut end_row = row;
 
@@ -568,6 +568,7 @@ mod tests {
 }
 
 /// 辅助函数：将偏移量转换为行列
+#[allow(dead_code)]
 fn offset_to_pos_direct(content: &[String], offset: usize) -> (usize, usize) {
     let mut remaining = offset;
     for (row, line) in content.iter().enumerate() {

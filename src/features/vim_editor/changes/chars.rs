@@ -33,14 +33,4 @@ pub fn is_word_boundary(a: char, b: char) -> bool {
     categorize_char(a) != categorize_char(b)
 }
 
-/// 判断两个字符之间是否是单词边界（长单词模式）
-/// Word 和 Punctuation 被视为同一类
-#[inline]
-pub fn is_long_word_boundary(a: char, b: char) -> bool {
-    match (categorize_char(a), categorize_char(b)) {
-        (CharCategory::Word, CharCategory::Punctuation)
-        | (CharCategory::Punctuation, CharCategory::Word) => false,
-        (a, b) if a != b => true,
-        _ => false,
-    }
-}
+

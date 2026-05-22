@@ -1,6 +1,6 @@
 // 性能测试：验证大文件渲染优化
-use mimic::services::syntax_highlight::syntax_http::HttpSyntax;
-use mimic::services::editor::VimEditor;
+use mimic::features::vim_editor::syntax::syntax_http::HttpSyntax;
+use mimic::features::vim_editor::VimEditor;
 use std::time::Instant;
 
 fn main() {

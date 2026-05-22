@@ -12,14 +12,15 @@ use crossterm::event::{KeyEvent, KeyCode, KeyModifiers};
 use anyhow::Result as AnyhowResult;
 
 use crate::{
-    models::HistoryEntry,
+    shared::models::HistoryEntry,
     features::history::HistoryService,
     features::vim_editor::VimEditor,
     shared::http_utils,
-    shared::hex_viewer,
+    shared::http_utils::hex,
     shared::infrastructure::theme::THEME,
     shared::infrastructure::view::{View, PanelFocus},
-    presentation::views::{HttpRenderer, layout_utils},
+    shared::http_utils::renderer::HttpRenderer,
+    shared::layout_utils,
     features::vim_editor::EditorRenderer,
 };
 use tracing;
@@ -202,27 +203,6 @@ impl DetailsView {
         self.entry.as_ref()
     }
 
-    /// 获取当前显示模式
-    pub fn display_mode(&self) -> DisplayMode {
-        self.display_mode
-    }
-
-    /// 清除条目
-    pub fn clear(&mut self) {
-        self.entry = None;
-        self.cached_entry_id = None;
-        self.request_editor = VimEditor::new_read_only();
-        self.response_editor = VimEditor::new_read_only();
-        self.decompressed_request_body = Vec::new();
-        self.decompressed_response_body = Vec::new();
-        self.reconstructed_request = Vec::new();
-        self.reconstructed_response = Vec::new();
-        self.req_header_end = 0;
-        self.resp_header_end = 0;
-        self.hex_cursor_req = 0;
-        self.hex_cursor_resp = 0;
-    }
-
     /// 异步切换到上一个数据包
     pub async fn switch_to_prev_entry(&mut self) -> AnyhowResult<()> {
         if let Some(current_entry) = &self.entry {
@@ -302,24 +282,6 @@ impl DetailsView {
             PanelFocus::Request => &self.reconstructed_request,
             PanelFocus::Response => &self.reconstructed_response,
             PanelFocus::None => &[],
-        }
-    }
-
-    /// 当前焦点对应的 header 结束位置
-    fn active_hex_header_end(&self) -> usize {
-        match self.focus {
-            PanelFocus::Request => self.req_header_end,
-            PanelFocus::Response => self.resp_header_end,
-            PanelFocus::None => 0,
-        }
-    }
-
-    /// 当前焦点对应的 hex 光标
-    fn active_hex_cursor(&self) -> usize {
-        match self.focus {
-            PanelFocus::Request => self.hex_cursor_req,
-            PanelFocus::Response => self.hex_cursor_resp,
-            PanelFocus::None => 0,
         }
     }
 
@@ -442,7 +404,7 @@ impl View for DetailsView {
                                     .title_style(THEME.title)
                                     .border_style(THEME.term_border_focus)
                                     .borders(Borders::ALL);
-                                hex_viewer::render_hex_panel(
+                                hex::render_hex_panel(
                                     f, panel_area,
                                     &self.reconstructed_request,
                                     self.hex_cursor_req,
@@ -486,7 +448,7 @@ impl View for DetailsView {
                                     .title_style(THEME.title)
                                     .border_style(THEME.term_border_focus)
                                     .borders(Borders::ALL);
-                                hex_viewer::render_hex_panel(
+                                hex::render_hex_panel(
                                     f, panel_area,
                                     &self.reconstructed_response,
                                     self.hex_cursor_resp,
@@ -550,7 +512,7 @@ impl View for DetailsView {
                             .title_style(THEME.title)
                             .border_style(request_border)
                             .borders(Borders::ALL);
-                        hex_viewer::render_hex_panel(
+                        hex::render_hex_panel(
                             f, chunks[0],
                             &self.reconstructed_request,
                             self.hex_cursor_req,
@@ -599,7 +561,7 @@ impl View for DetailsView {
                             .title_style(THEME.title)
                             .border_style(response_border)
                             .borders(Borders::ALL);
-                        hex_viewer::render_hex_panel(
+                        hex::render_hex_panel(
                             f, chunks[1],
                             &self.reconstructed_response,
                             self.hex_cursor_resp,

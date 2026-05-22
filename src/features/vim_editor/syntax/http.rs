@@ -116,11 +116,13 @@ pub fn highlight(http_message: &str) -> Option<Vec<Line<'static>>> {
 
     let content_type = find_content_type(http_message);
     let body_start_index = find_body_start(http_message);
-    let body_cache = content_type.as_ref().and_then(|ct| {
-        let bs = body_start_index?;
+    let body_cache = body_start_index.and_then(|bs| {
         let body_text: String = http_message.lines().skip(bs).collect::<Vec<_>>().join("\n");
         if body_text.is_empty() { None }
-        else { Some(highlight_body_sub(ct, &body_text)) }
+        else {
+            let ct = content_type.as_deref().unwrap_or("text/plain");
+            Some(highlight_body_sub(ct, &body_text))
+        }
     });
 
     let lines: Vec<&str> = http_message.lines().collect();
@@ -130,15 +132,12 @@ pub fn highlight(http_message: &str) -> Option<Vec<Line<'static>>> {
         let is_body = body_start_index.map_or(false, |bs| line_idx >= bs);
 
         let spans = if is_body {
-            if let Some(ref cache) = body_cache {
-                let body_line_idx = line_idx - body_start_index.unwrap();
-                if let Some(spans) = cache.get(&body_line_idx) {
-                    expand_spans_to_chars(spans)
-                } else {
-                    char_spans_from_captures(line, line_idx, &cap_ranges)
-                }
+            let cache = body_cache.as_ref().unwrap();
+            let body_line_idx = line_idx - body_start_index.unwrap();
+            if let Some(spans) = cache.get(&body_line_idx) {
+                expand_spans_to_chars(spans)
             } else {
-                char_spans_from_captures(line, line_idx, &cap_ranges)
+                line.chars().map(|c| Span::styled(c.to_string(), style_default())).collect()
             }
         } else {
             char_spans_from_captures(line, line_idx, &cap_ranges)

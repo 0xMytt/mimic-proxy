@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use tree_sitter::{Parser, Query, QueryCursor, Node};
+use tree_sitter::{Parser, Query, QueryCursor};
+#[cfg(test)]
+use tree_sitter::Node;
 use tree_sitter::StreamingIterator;
 use crate::shared::infrastructure::theme::THEME;
 
@@ -113,7 +115,7 @@ pub fn highlight(body: &str) -> Vec<Line<'static>> {
     };
 
     // 执行 query
-    let root_node = tree.root_node();
+    let _root_node = tree.root_node();
 
     // 执行 query
     let root_node = tree.root_node();
@@ -262,10 +264,10 @@ mod tests {
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&tree_sitter_xml::LANGUAGE_XML.into()).unwrap();
         let tree = parser.parse(xml, None).unwrap();
-        let root_node = tree.root_node();
+    let _root_node = tree.root_node();
 
         println!("\n=== tree-sitter 解析树 ===");
-        print_node(&root_node, xml, 0);
+        print_node(&_root_node, xml, 0);
 
         let lines = highlight(xml);
 

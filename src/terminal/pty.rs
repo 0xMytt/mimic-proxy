@@ -199,11 +199,6 @@ impl PtySession {
         Ok(())
     }
 
-    /// 是否运行中
-    pub fn is_running(&self) -> bool {
-        self.running
-    }
-
     /// 调整 PTY 尺寸
     pub fn resize(&mut self, rows: u16, cols: u16) -> Result<()> {
         if let Some(master) = &self.master {

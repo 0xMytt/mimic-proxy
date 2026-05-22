@@ -14,13 +14,15 @@ use anyhow::Result as AnyhowResult;
 use std::sync::Arc;
 
 use crate::{
-    models::{HistoryEntry, ResponseInfo},
-    services::ProxyService,
+    shared::models::{HistoryEntry, ResponseInfo},
+    features::proxy::ProxyService,
     features::vim_editor::{VimEditor, VimMode, EditorRenderer},
-    shared::{http_utils, hex_viewer},
+    shared::http_utils,
+    shared::http_utils::hex,
     shared::infrastructure::theme::THEME,
     shared::infrastructure::view::{View, PanelFocus},
-    presentation::views::{HttpRenderer, layout_utils},
+    shared::http_utils::renderer::HttpRenderer,
+    shared::layout_utils,
 };
 use tracing;
 
@@ -173,23 +175,6 @@ impl ReplayView {
                 PanelFocus::None => {}
             }
         }
-    }
-
-    /// 清除
-    pub fn clear(&mut self) {
-        self.entry = None;
-        self.editor = VimEditor::new();
-        self.response_editor = VimEditor::new_read_only();
-        self.response_info = None;
-        self.state = ReplayState::Editing;
-        self.pending_send = false;
-        self.reconstructed_request = Vec::new();
-        self.reconstructed_response = Vec::new();
-        self.req_header_end = 0;
-        self.resp_header_end = 0;
-        self.hex_cursor_req = 0;
-        self.hex_cursor_resp = 0;
-        self.display_mode = DisplayMode::Http;
     }
 
     /// 切换帮助
@@ -396,7 +381,7 @@ impl View for ReplayView {
                                     .title_style(THEME.title)
                                     .border_style(THEME.term_border_focus)
                                     .borders(Borders::ALL);
-                                hex_viewer::render_hex_panel(
+                                hex::render_hex_panel(
                                     f, panel_area,
                                     &self.reconstructed_request,
                                     self.hex_cursor_req,
@@ -450,7 +435,7 @@ impl View for ReplayView {
                                         .title_style(THEME.title)
                                         .border_style(THEME.term_border_focus)
                                         .borders(Borders::ALL);
-                                    hex_viewer::render_hex_panel(
+                                    hex::render_hex_panel(
                                         f, panel_area,
                                         &self.reconstructed_response,
                                         self.hex_cursor_resp,
@@ -538,7 +523,7 @@ impl View for ReplayView {
                             .title_style(THEME.title)
                             .border_style(request_border)
                             .borders(Borders::ALL);
-                        hex_viewer::render_hex_panel(
+                        hex::render_hex_panel(
                             f, chunks[0],
                             &self.reconstructed_request,
                             self.hex_cursor_req,
@@ -610,7 +595,7 @@ impl View for ReplayView {
                                 .title_style(THEME.title)
                                 .border_style(response_border)
                                 .borders(Borders::ALL);
-                            hex_viewer::render_hex_panel(
+                            hex::render_hex_panel(
                                 f, chunks[1],
                                 &self.reconstructed_response,
                                 self.hex_cursor_resp,

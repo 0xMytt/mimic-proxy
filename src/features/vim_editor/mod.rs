@@ -224,6 +224,7 @@ impl VimEditor {
         }
     }
 
+    #[allow(dead_code)]
     fn delete_line(&mut self) {
         self.content.remove(self.cursor_row);
         if self.content.is_empty() {
@@ -235,6 +236,7 @@ impl VimEditor {
         self.cursor_col = 0;
     }
 
+    #[allow(dead_code)]
     fn change_line(&mut self) {
         self.content[self.cursor_row] = String::new();
         self.cursor_col = 0;
@@ -246,6 +248,7 @@ impl VimEditor {
         self.set_insert_mode();
     }
 
+    #[allow(dead_code)]
     fn substitute_line(&mut self) {
         self.content[self.cursor_row] = String::new();
         self.cursor_col = 0;
@@ -346,7 +349,7 @@ impl VimEditor {
                 // Calculate actual range to replace
                 // end_col is cursor position, we need to include the character at cursor
                 let end = (end_col + 1).min(line.len());
-                let range = start_col..end;
+                let _range = start_col..end;
 
                 // Replace the selected portion with new text
                 let before = &line[..start_col.min(line.len())];
@@ -825,6 +828,7 @@ impl VimEditor {
     }
 
     /// 判断当前行是否需要自动换行
+    #[allow(dead_code)]
     pub(super) fn line_needs_wrapping(&self) -> bool {
         self.line_needs_wrapping_at_row(self.cursor_row)
     }
@@ -937,7 +941,7 @@ impl VimEditor {
         }
 
         let line = line.unwrap();
-        let line_before_cursor: String = line.chars()
+        let _line_before_cursor: String = line.chars()
             .take(self.cursor_col)
             .collect();
 

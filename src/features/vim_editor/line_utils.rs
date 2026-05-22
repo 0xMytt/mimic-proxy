@@ -2,7 +2,7 @@
 /// 提供行边界检查、位置获取等基础功能，供多个模块共享使用
 
 /// 判断是否存在上一行
-pub fn has_prev_row(content: &[String], row: usize) -> bool {
+pub fn has_prev_row(_content: &[String], row: usize) -> bool {
     row > 0
 }
 
@@ -132,7 +132,7 @@ pub fn move_to_prev_paragraph(content: &[String], row: usize, col: usize) -> Opt
 
     // 找到当前段落的起始行和结束行
     let para_start = find_paragraph_start(content, current_row);
-    let para_end = find_paragraph_end(content, current_row);
+    let _para_end = find_paragraph_end(content, current_row);
 
     // 判断是否在段落第一行开头
     let at_para_start = current_row == para_start && col == 0;
@@ -184,7 +184,7 @@ pub fn move_to_next_paragraph(content: &[String], row: usize, col: usize) -> Opt
             return Some((last_row, last_col));
         }
         // 找到该段落的末尾（最后一行行末）
-        let para_end = find_paragraph_end(content, current_row);
+    let para_end = find_paragraph_end(content, current_row);
         let para_end_col = get_line_len(content, para_end);
         return Some((para_end, para_end_col));
     }

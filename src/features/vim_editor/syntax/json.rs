@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use ratatui::style::{Style, Modifier};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use tree_sitter::{Parser, Query, QueryCursor};
 use tree_sitter::StreamingIterator;

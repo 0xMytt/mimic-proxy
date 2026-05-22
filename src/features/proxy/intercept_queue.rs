@@ -5,8 +5,8 @@
 use anyhow::Result;
 use std::sync::Arc;
 use tokio::sync::{RwLock, mpsc};
-use crate::models::{HistoryEntry, RequestInfo};
-use crate::infrastructure::{Logger, LogContext};
+use crate::shared::models::{HistoryEntry, RequestInfo};
+use crate::shared::infrastructure::{Logger, LogContext};
 
 /// 拦截队列项
 #[derive(Debug, Clone)]
