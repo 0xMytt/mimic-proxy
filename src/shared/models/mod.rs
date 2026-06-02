@@ -4,6 +4,8 @@
 
 pub mod proxy;
 pub mod history;
+pub mod bypass;
 
 pub use proxy::*;
 pub use history::*;
+pub use bypass::*;

@@ -5,7 +5,7 @@
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap, Clear},
+    widgets::{Block, Borders, Paragraph},
     Frame,
 };
 use crossterm::event::{KeyEvent, KeyCode, KeyModifiers};
@@ -13,8 +13,9 @@ use anyhow::Result as AnyhowResult;
 
 use crate::{
     shared::models::HistoryEntry,
+    shared::DisplayMode,
     features::history::HistoryService,
-    features::vim_editor::VimEditor,
+    features::vim_editor::{VimEditor, VimMode},
     shared::http_utils,
     shared::http_utils::hex,
     shared::infrastructure::theme::THEME,
@@ -25,13 +26,6 @@ use crate::{
 };
 use tracing;
 use std::sync::Arc;
-
-/// 显示模式
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DisplayMode {
-    Http,
-    Hex,
-}
 
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -162,29 +156,22 @@ impl DetailsView {
         self.hex_cursor_resp = 0;
 
         // 重建完整 HTTP 请求字节（用于 Hex 模式显示完整数据包）
-        let query_part = if entry.query_string.is_empty() {
-            String::new()
-        } else {
-            format!("?{}", entry.query_string)
-        };
-        let request_line = format!("{} {} HTTP/{}\r\n", entry.method, format!("{}{}", entry.path, query_part), entry.http_version);
-        let req_header_bytes = http_utils::build_http_header_bytes(&entry.request_headers);
-        let request_line_and_headers = format!("{}{}\r\n", request_line, req_header_bytes);
-        self.req_header_end = request_line_and_headers.len();
-        let mut reconstructed = request_line_and_headers.into_bytes();
-        reconstructed.extend_from_slice(&self.decompressed_request_body);
-        self.reconstructed_request = reconstructed;
+        let (req_bytes, req_end) = http_utils::build_http_request_bytes(
+            &entry.method, &entry.path, &entry.query_string, &entry.http_version,
+            &entry.request_headers, &self.decompressed_request_body,
+        );
+        self.reconstructed_request = req_bytes;
+        self.req_header_end = req_end;
 
         // 重建完整 HTTP 响应字节
         let status = entry.status.unwrap_or(0);
         let status_text = HttpRenderer::get_status_text(status);
-        let response_line = format!("HTTP/{} {} {}\r\n", entry.http_version, status, status_text);
-        let resp_header_bytes = http_utils::build_http_header_bytes(&entry.response_headers);
-        let response_line_and_headers = format!("{}{}\r\n", response_line, resp_header_bytes);
-        self.resp_header_end = response_line_and_headers.len();
-        let mut reconstructed = response_line_and_headers.into_bytes();
-        reconstructed.extend_from_slice(&self.decompressed_response_body);
-        self.reconstructed_response = reconstructed;
+        let (resp_bytes, resp_end) = http_utils::build_http_response_bytes(
+            status, &status_text, &entry.http_version,
+            &entry.response_headers, &self.decompressed_response_body,
+        );
+        self.reconstructed_response = resp_bytes;
+        self.resp_header_end = resp_end;
 
         // Helix 风格：同步高亮在 load_content 中完成，无需异步预计算
         tracing::debug!("set_entry: HTTP syntax highlighting completed synchronously");
@@ -194,6 +181,77 @@ impl DetailsView {
         self.panel_inner_height.store(0, Ordering::Relaxed);
         self.display_mode = DisplayMode::Http;
         self.fullscreen = false;
+
+        Ok(())
+    }
+
+    /// 判断当前是否正在显示指定 ID 的条目
+    pub fn is_displaying(&self, id: &str) -> bool {
+        self.entry.as_ref().map_or(false, |e| e.id == id)
+    }
+
+    /// 更新当前已有条目（不重置显示状态）
+    pub async fn update_entry(&mut self, entry: HistoryEntry) -> AnyhowResult<()> {
+        self.cached_entry_id = Some(entry.id.clone());
+        self.update_max_seq_id().await?;
+
+        let req_body = entry.request_body.clone();
+        let req_headers = entry.request_headers.clone();
+        let resp_body = entry.response_body.clone();
+        let resp_headers = entry.response_headers.clone();
+
+        let (request_res, response_res) = tokio::join!(
+            tokio::task::spawn_blocking(move || {
+                http_utils::decompress_body_from_headers(&req_body, &req_headers)
+            }),
+            tokio::task::spawn_blocking(move || {
+                http_utils::decompress_body_from_headers(&resp_body, &resp_headers)
+            }),
+        );
+
+        let request_body_data = request_res.unwrap_or_default();
+        let response_body_data = response_res.unwrap_or_default();
+
+        let query_part = if entry.query_string.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", entry.query_string)
+        };
+        let request_text = HttpRenderer::format_request_for_edit(
+            &entry.method,
+            &format!("{}{}", entry.path, query_part),
+            &entry.request_headers,
+            &request_body_data,
+        );
+        self.request_editor.load_content(&request_text);
+
+        let response_text = HttpRenderer::format_response_for_display(
+            entry.status.unwrap_or(0),
+            &entry.response_headers,
+            &response_body_data,
+        );
+        self.response_editor.load_content(&response_text);
+
+        self.decompressed_request_body = request_body_data;
+        self.decompressed_response_body = response_body_data;
+
+        let (req_bytes, req_end) = http_utils::build_http_request_bytes(
+            &entry.method, &entry.path, &entry.query_string, &entry.http_version,
+            &entry.request_headers, &self.decompressed_request_body,
+        );
+        self.reconstructed_request = req_bytes;
+        self.req_header_end = req_end;
+
+        let status = entry.status.unwrap_or(0);
+        let status_text = HttpRenderer::get_status_text(status);
+        let (resp_bytes, resp_end) = http_utils::build_http_response_bytes(
+            status, &status_text, &entry.http_version,
+            &entry.response_headers, &self.decompressed_response_body,
+        );
+        self.reconstructed_response = resp_bytes;
+        self.resp_header_end = resp_end;
+
+        self.entry = Some(entry);
 
         Ok(())
     }
@@ -336,6 +394,14 @@ impl DetailsView {
     }
 
     /// 切换焦点面板
+    pub fn get_mode(&self) -> VimMode {
+        match self.focus {
+            PanelFocus::Request => self.request_editor.get_mode(),
+            PanelFocus::Response => self.response_editor.get_mode(),
+            PanelFocus::None => VimMode::Normal,
+        }
+    }
+
     fn focus_left(&mut self) {
         self.focus = PanelFocus::Request;
     }
@@ -344,7 +410,6 @@ impl DetailsView {
         self.focus = PanelFocus::Response;
     }
 
-    /// 获取当前焦点面板的 VimEditor
     fn focused_editor(&mut self) -> Option<&mut VimEditor> {
         match self.focus {
             PanelFocus::Request => Some(&mut self.request_editor),
@@ -369,38 +434,20 @@ impl View for DetailsView {
                 let panel_area = editor_area;
                 self.panel_inner_height.store((panel_area.height.saturating_sub(2)) as usize, Ordering::Relaxed);
 
-                let id_suffix = format!("({}/{}) [{}]", entry.seq_id, self.max_seq_id, entry.http_version);
-                let title_suffix = format!(" {} [F:Exit] ", id_suffix);
                 match self.focus {
                     PanelFocus::Request => {
                         match self.display_mode {
                             DisplayMode::Http => {
-                                self.request_editor.set_viewport_size(panel_area.width as usize, panel_area.height as usize);
-                                let lines = EditorRenderer::render_editor(&self.request_editor);
-                                let mode_indicator = format!(" {} ", self.request_editor.mode_indicator());
-                                let title = format!(" Request{}{}", mode_indicator, title_suffix);
-                                let paragraph = Paragraph::new(lines)
-                                    .block(Block::default()
-                                        .title(title)
-                                        .title_style(THEME.title)
-                                        .border_style(THEME.term_border_focus)
-                                        .borders(Borders::ALL))
-                                    .wrap(Wrap { trim: false });
-                                f.render_widget(paragraph, panel_area);
-
-                                // 渲染补全弹窗
-                                if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.request_editor) {
-                                    f.render_widget(Clear, popup_rect);
-                                    let popup_paragraph = Paragraph::new(popup_lines)
-                                        .block(THEME.popup_block())
-                                        .wrap(Wrap { trim: false });
-                                    f.render_widget(popup_paragraph, popup_rect);
-                                }
+                                let title = Line::from(vec![
+                                    Span::styled(" Request ", THEME.title),
+                                    Span::styled(self.request_editor.mode_indicator().to_string(), THEME.status_running),
+                                    Span::styled(format!(" ({}/{}) ", entry.seq_id, self.max_seq_id), THEME.title),
+                                ]);
+                                EditorRenderer::render_panel(f, &self.request_editor, panel_area, title, THEME.title, THEME.term_border_focus);
                             }
                             DisplayMode::Hex => {
-                                let title = format!(" Request [{}]{}", mode_str, title_suffix);
                                 let block = Block::default()
-                                    .title(title)
+                                    .title(format!(" Request [{}] ({}/{}) ", mode_str, entry.seq_id, self.max_seq_id))
                                     .title_style(THEME.title)
                                     .border_style(THEME.term_border_focus)
                                     .borders(Borders::ALL);
@@ -417,34 +464,16 @@ impl View for DetailsView {
                     PanelFocus::Response => {
                         match self.display_mode {
                             DisplayMode::Http => {
-                                self.response_editor.set_viewport_size(panel_area.width as usize, panel_area.height as usize);
-                                let lines = EditorRenderer::render_editor(&self.response_editor);
-                                let mode_indicator = format!(" {} ", self.response_editor.mode_indicator());
-                                let title = format!(" Response{}{}", mode_indicator, title_suffix);
-                                let paragraph = Paragraph::new(lines)
-                                    .block(Block::default()
-                                        .title(title)
-                                        .title_style(THEME.title)
-                                        .border_style(THEME.term_border_focus)
-                                        .borders(Borders::ALL))
-                                    .wrap(Wrap { trim: false });
-                                f.render_widget(paragraph, panel_area);
-
-                                // 渲染补全弹窗
-                                if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.response_editor) {
-                                    f.render_widget(Clear, popup_rect);
-                                    let popup_paragraph = Paragraph::new(popup_lines)
-                                        .block(Block::default()
-                                            .borders(Borders::ALL)
-                                            .border_style(THEME.popup_border))
-                                        .wrap(Wrap { trim: false });
-                                    f.render_widget(popup_paragraph, popup_rect);
-                                }
+                                let title = Line::from(vec![
+                                    Span::styled(" Response ", THEME.title),
+                                    Span::styled(self.response_editor.mode_indicator().to_string(), THEME.status_running),
+                                    Span::styled(format!(" ({}/{}) ", entry.seq_id, self.max_seq_id), THEME.title),
+                                ]);
+                                EditorRenderer::render_panel(f, &self.response_editor, panel_area, title, THEME.title, THEME.term_border_focus);
                             }
                             DisplayMode::Hex => {
-                                let title = format!(" Response [{}]{}", mode_str, title_suffix);
                                 let block = Block::default()
-                                    .title(title)
+                                    .title(format!(" Response [{}] ({}/{}) ", mode_str, entry.seq_id, self.max_seq_id))
                                     .title_style(THEME.title)
                                     .border_style(THEME.term_border_focus)
                                     .borders(Borders::ALL);
@@ -470,9 +499,6 @@ impl View for DetailsView {
 
                 self.panel_inner_height.store((chunks[0].height.saturating_sub(2)) as usize, Ordering::Relaxed);
 
-                let id_suffix = format!("({}/{})", entry.seq_id, self.max_seq_id);
-                let title_suffix = format!(" {} ", id_suffix);
-
                 let request_border = if self.focus == PanelFocus::Request {
                     THEME.term_border_focus
                 } else {
@@ -481,34 +507,16 @@ impl View for DetailsView {
 
                 match self.display_mode {
                     DisplayMode::Http => {
-                        self.request_editor.set_viewport_size(chunks[0].width as usize, chunks[0].height as usize);
-                        let lines = EditorRenderer::render_editor(&self.request_editor);
-                        let mode_indicator = format!(" {} ", self.request_editor.mode_indicator());
-                        let title = format!(" Request{}{}", mode_indicator, title_suffix);
-                        let paragraph = Paragraph::new(lines)
-                            .block(Block::default()
-                                .title(title)
-                                .title_style(THEME.title)
-                                .border_style(request_border)
-                                .borders(Borders::ALL))
-                            .wrap(Wrap { trim: false });
-                        f.render_widget(paragraph, chunks[0]);
-
-                        // 渲染补全弹窗
-                        if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.request_editor) {
-                            f.render_widget(Clear, popup_rect);
-                            let popup_paragraph = Paragraph::new(popup_lines)
-                                .block(Block::default()
-                                    .borders(Borders::ALL)
-                                    .border_style(THEME.popup_border))
-                                .wrap(Wrap { trim: false });
-                            f.render_widget(popup_paragraph, popup_rect);
-                        }
+                        let title = Line::from(vec![
+                            Span::styled(" Request ", THEME.title),
+                            Span::styled(self.request_editor.mode_indicator().to_string(), THEME.status_running),
+                            Span::styled(format!(" ({}/{}) ", entry.seq_id, self.max_seq_id), THEME.title),
+                        ]);
+                        EditorRenderer::render_panel(f, &self.request_editor, chunks[0], title, THEME.title, request_border);
                     }
                     DisplayMode::Hex => {
-                        let title = format!(" Request [{}]{}", mode_str, title_suffix);
                         let block = Block::default()
-                            .title(title)
+                            .title(format!(" Request [{}] ({}/{}) ", mode_str, entry.seq_id, self.max_seq_id))
                             .title_style(THEME.title)
                             .border_style(request_border)
                             .borders(Borders::ALL);
@@ -530,34 +538,16 @@ impl View for DetailsView {
 
                 match self.display_mode {
                     DisplayMode::Http => {
-                        self.response_editor.set_viewport_size(chunks[1].width as usize, chunks[1].height as usize);
-                        let lines = EditorRenderer::render_editor(&self.response_editor);
-                        let mode_indicator = format!(" {} ", self.response_editor.mode_indicator());
-                        let title = format!(" Response{}{}", mode_indicator, title_suffix);
-                        let paragraph = Paragraph::new(lines)
-                            .block(Block::default()
-                                .title(title)
-                                .title_style(THEME.title)
-                                .border_style(response_border)
-                                .borders(Borders::ALL))
-                            .wrap(Wrap { trim: false });
-                        f.render_widget(paragraph, chunks[1]);
-
-                        // 渲染补全弹窗
-                        if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.response_editor) {
-                            f.render_widget(Clear, popup_rect);
-                            let popup_paragraph = Paragraph::new(popup_lines)
-                                .block(Block::default()
-                                    .borders(Borders::ALL)
-                                    .border_style(THEME.popup_border))
-                                .wrap(Wrap { trim: false });
-                            f.render_widget(popup_paragraph, popup_rect);
-                        }
+                        let title = Line::from(vec![
+                            Span::styled(" Response ", THEME.title),
+                            Span::styled(self.response_editor.mode_indicator().to_string(), THEME.status_running),
+                            Span::styled(format!(" ({}/{}) ", entry.seq_id, self.max_seq_id), THEME.title),
+                        ]);
+                        EditorRenderer::render_panel(f, &self.response_editor, chunks[1], title, THEME.title, response_border);
                     }
                     DisplayMode::Hex => {
-                        let title = format!(" Response [{}]{}", mode_str, title_suffix);
                         let block = Block::default()
-                            .title(title)
+                            .title(format!(" Response [{}] ({}/{}) ", mode_str, entry.seq_id, self.max_seq_id))
                             .title_style(THEME.title)
                             .border_style(response_border)
                             .borders(Borders::ALL);
@@ -581,38 +571,16 @@ impl View for DetailsView {
             let status_paragraph = Paragraph::new(status_line);
             f.render_widget(status_paragraph, status_area);
         } else {
-            let text = vec![
-                Line::from(""),
-                Line::from(vec![
-                    Span::styled("No entry selected", THEME.secondary),
-                ]),
-                Line::from(""),
-                Line::from(vec![
-                    Span::styled("Press ", THEME.highlight),
-                    Span::styled("Enter", THEME.shortcut_key),
-                    Span::styled(" on a History entry to view details", THEME.highlight),
-                ]),
-                Line::from(vec![
-                    Span::styled("Press ", THEME.highlight),
-                    Span::styled("r", THEME.shortcut_key),
-                    Span::styled(" to replay request", THEME.highlight),
-                ]),
-                Line::from(vec![
-                    Span::styled("Press ", THEME.highlight),
-                    Span::styled("s", THEME.shortcut_key),
-                    Span::styled(" to toggle HTTP/Hex mode", THEME.highlight),
-                ]),
-            ];
-
-            let paragraph = Paragraph::new(text)
-                .block(Block::default()
-                    .title(" Details ")
-                    .title_style(THEME.title)
-                    .border_style(THEME.border)
-                    .borders(Borders::ALL))
-                .wrap(Wrap { trim: true });
-
-            f.render_widget(paragraph, area);
+            crate::shared::empty_state::render_empty_view(
+                f, area, " Details ", THEME.border,
+                "No entry selected",
+                &[
+                    ("^H/^L", " to focus panels"),
+                    ("Space+r", " to send to Replay"),
+                    ("Space+s", " to toggle Hex/HTTP"),
+                    ("Space+?", " to show help"),
+                ],
+            );
         }
     }
 
@@ -635,16 +603,11 @@ impl View for DetailsView {
                 self.focus_right();
                 return Ok(());
             }
-            // -/_, +/=: Details 视图条目切换键
-            (KeyCode::Char('-'), false) | (KeyCode::Char('_'), _) => {
+            (KeyCode::Char('-'), true) => {
                 self.pending_prev_entry = true;
                 return Ok(());
             }
-            (KeyCode::Char('+'), false) => {
-                self.pending_next_entry = true;
-                return Ok(());
-            }
-            (KeyCode::Char('='), false) => {
+            (KeyCode::Char('='), true) => {
                 self.pending_next_entry = true;
                 return Ok(());
             }
@@ -668,5 +631,15 @@ impl View for DetailsView {
 
     fn name(&self) -> &str {
         "Details"
+    }
+
+    fn help_entries(&self) -> Vec<(String, String)> {
+        vec![
+            ("^H/^L".into(),  "Focus left/right panel".into()),
+            ("^-/^=".into(),  "Prev/Next entry".into()),
+            ("↑/↓".into(),    "Scroll".into()),
+            ("Space+s".into(),"Toggle Hex/HTTP".into()),
+            ("Space+r".into(),"Send to Replay".into()),
+        ]
     }
 }

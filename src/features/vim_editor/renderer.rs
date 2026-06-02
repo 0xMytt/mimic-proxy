@@ -1,52 +1,155 @@
-use std::collections::HashMap;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::Frame;
 use crate::shared::infrastructure::theme::THEME;
 use crate::features::vim_editor::VimEditor;
 use crate::features::vim_editor::VimMode;
 use crate::features::vim_editor::syntax::syntax_http::HttpSyntax;
 use tracing;
 
-type HighlightMap = HashMap<usize, Vec<Span<'static>>>;
+/// 语义节点：tree-sitter 捕获的 header 区域内节点，保留 byte 空间坐标
+struct HeaderHighlightNode {
+    start_byte: usize,
+    end_byte: usize,
+    style: Style,
+}
+
+/// 高亮索引转样式（基于 inline query 的实际捕获顺序）
+///
+/// 对应 syntax_http.rs:241-291 中的 inline query：
+///   0: @function.method       → vim_method       (GET/POST)
+///   1: @constant              → http_header       (header name + http_version)
+///   2: @punctuation.delimiter → value             (":")
+///   3: @string                → string            (header value + status_text)
+///   4: @variable              → value             (variable name)
+///   5: @operator              → value             ("=")
+///   6: @keyword               → constant          ("@")
+///   7: @string.special.url    → http_url          (URL)
+///   8: @number                → number            (status_code)
+///   9: @punctuation.bracket   → value             ("{{"/"}}")
+///   10: @string.special.path  → string            (external body path)
+///   11: @comment              → comment           (comment/separator)
+///   rest:                     → style_default()
+fn capture_index_to_style(idx: u32) -> Style {
+    match idx {
+        0 => THEME.vim_method,
+        1 => THEME.http_header,
+        2 => THEME.value,
+        3 => THEME.string,
+        4 => THEME.value,
+        5 => THEME.value,
+        6 => THEME.constant,
+        7 => THEME.http_url,
+        8 => THEME.number,
+        9 => THEME.value,
+        10 => THEME.string,
+        11 => THEME.comment,
+        _ => style_default(),
+    }
+}
+
+/// 从 tree-sitter 捕获中收集 header 区域的语义节点（byte 空间）
+///
+/// 替代旧的 `GraphemeStyleProvider::build_header_events`，不再做 byte→char_idx 转换。
+/// 复用 `HttpSyntax::highlight_iter` 的匹配结果，避免直接访问私有字段。
+fn collect_header_highlight_nodes(syntax: &HttpSyntax, source: &str) -> Vec<HeaderHighlightNode> {
+    let raw_events = syntax.highlight_iter(source);
+    let mut nodes = Vec::with_capacity(raw_events.len());
+
+    for e in &raw_events {
+        // 跳过跨行 node（HTTP header 不允许 folding，RFC 7230）
+        if e.start < source.len() && e.end <= source.len() && source[e.start..e.end].contains("\r\n") {
+            continue;
+        }
+
+        let mut style = capture_index_to_style(e.highlight);
+
+        // 特殊处理 HTTP/1.1
+        if e.start < source.len() && e.end <= source.len() && &source[e.start..e.end] == "HTTP/1.1" {
+            style = THEME.http_version_11;
+        }
+
+        nodes.push(HeaderHighlightNode { start_byte: e.start, end_byte: e.end, style });
+    }
+
+    nodes.sort_by_key(|n| n.start_byte);
+    merge_adjacent_nodes(&mut nodes);
+    nodes
+}
+
+/// 合并相邻且样式相同的节点
+fn merge_adjacent_nodes(nodes: &mut Vec<HeaderHighlightNode>) {
+    if nodes.is_empty() { return; }
+    let mut i = 0;
+    while i + 1 < nodes.len() {
+        if nodes[i].end_byte == nodes[i + 1].start_byte && nodes[i].style == nodes[i + 1].style {
+            nodes[i].end_byte = nodes[i + 1].end_byte;
+            nodes.remove(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// 计算 \r\n 空间下每行的 byte 起始偏移
+fn compute_line_byte_offsets(source: &str) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    let mut offset = 0usize;
+    for line in source.split("\r\n") {
+        offsets.push(offset);
+        offset += line.len() + 2; // +2 for \r\n
+    }
+    offsets
+}
+
+/// 为一行 header 文本构建逐字符样式数组（从语义节点直接填充，无坐标转换）
+fn build_header_line_styles(
+    line_text: &str,
+    line_byte_start: usize,
+    nodes: &[HeaderHighlightNode],
+) -> Vec<Style> {
+    let char_count = line_text.chars().count();
+    let mut styles = vec![style_default(); char_count];
+
+    for node in nodes {
+        let col_start = node.start_byte.saturating_sub(line_byte_start);
+        let col_end = node.end_byte.saturating_sub(line_byte_start);
+        if col_start < char_count {
+            let end = col_end.min(char_count);
+            for col in col_start..end {
+                styles[col] = node.style;
+            }
+        }
+    }
+
+    styles
+}
 
 pub struct EditorRenderer;
 
 impl EditorRenderer {
-    /// 使用 Helix 风格的 HttpSyntax 渲染编辑器（同步高亮，无需缓存）
-    ///
-    /// 性能优化：只渲染可见区域，避免大文件卡顿
-    pub fn render_editor_with_syntax(editor: &VimEditor) -> Vec<Line<'static>> {
-        tracing::debug!("EditorRenderer::render_editor_with_syntax enter");
+    /// 语义节点渲染循环：从 tree-sitter 节点直接切片原文，消除坐标转换
+    pub fn render_grapheme_editor(editor: &VimEditor) -> Vec<Line<'static>> {
+        tracing::debug!("EditorRenderer::render_grapheme_editor enter");
         let mut lines = Vec::new();
 
         let vh = editor.viewport_height();
         let visible_text_height = vh.saturating_sub(2).max(1);
         let vw = editor.viewport_width();
-        let visible_text_width = vw.saturating_sub(2).max(10); // 减去边框
-        let content = editor.content_lines();
-        let scroll_visual_row = editor.scroll_row(); // 现在是视觉行索引
+        let visible_text_width = vw.saturating_sub(2).max(10);
+        let scroll_visual_row = editor.scroll_row();
 
-        tracing::debug!("render_editor_with_syntax: viewport={}x{}, scroll_visual_row={}, visible_width={}",
+        tracing::debug!("render_grapheme_editor: viewport={}x{}, scroll_visual_row={}, visible_width={}",
             vw, vh, scroll_visual_row, visible_text_width);
 
-        // 将视觉行索引转换为真实行索引
         let (start_real_row, _visual_offset) = editor.visual_to_real_row(scroll_visual_row);
 
-        // 计算需要渲染的真实行范围（多渲染一些以确保填满可见区域）
-        let _current_visual_row = scroll_visual_row;
         let mut current_real_row = start_real_row;
         let mut rendered_visual_lines = 0;
-
-        tracing::debug!("render_editor_with_syntax: start_real_row={}, total_visual_lines={}",
-            start_real_row, editor.total_visual_line_count());
-
-        // 获取 HTTP 语法对象
-        let http_syntax = editor.http_syntax();
-        let http_message = content.join("\r\n");  // HTTP 规范：使用 CRLF 换行
-
-        // 计算需要渲染的真实行范围（从 start_real_row 开始，渲染足够多的视觉行）
         let mut real_lines_to_render = Vec::new();
-        while rendered_visual_lines < visible_text_height && current_real_row < content.len() {
+        while rendered_visual_lines < visible_text_height && current_real_row < editor.content.len_lines() {
             real_lines_to_render.push(current_real_row);
             rendered_visual_lines += editor.visual_line_count_for_row(current_real_row);
             current_real_row += 1;
@@ -55,81 +158,79 @@ impl EditorRenderer {
         let visible_start = start_real_row;
         let visible_end = current_real_row;
 
-        tracing::debug!("render_editor_with_syntax: visible real lines {}..{} (visual_lines: {})",
+        tracing::debug!("render_grapheme_editor: visible real lines {}..{} (visual_lines: {})",
             visible_start, visible_end, rendered_visual_lines);
 
-        // 如果有 HTTP 语法对象，使用它来生成高亮
-        let highlight_map = if let Some(syntax) = http_syntax {
-            tracing::debug!("render_editor_with_syntax: using HttpSyntax, valid={}", syntax.is_valid());
-            Self::build_highlight_map_from_syntax(
-                syntax,
-                &http_message,
-                content.len(),
-                visible_start,
-                visible_end
-            )
-        } else {
-            tracing::debug!("render_editor_with_syntax: no HttpSyntax, using plain rendering");
-            None
-        };
+        let source = editor.get_content();
+        let split_lines: Vec<&str> = source.split("\r\n").collect();
+        let line_byte_offsets = compute_line_byte_offsets(&source);
+        let content_width = editor.content_display_width();
 
-        // 渲染真实行（每个真实行可能产生多个视觉行）
-        for (i, line) in content.iter().enumerate() {
-            if i >= visible_start && i < visible_end {
-                let mut line_spans: Vec<Span<'static>> = if let Some(ref map) = highlight_map {
-                    let mut spans = map.get(&i).cloned().unwrap_or_else(|| {
-                        Self::render_plain_line_chars(line)
-                    });
-                    Self::apply_span_modifiers(editor, i, &mut spans);
-                    spans
-                } else {
-                    Self::render_line_with_modifiers(editor, i, line, THEME.value)
-                };
+        // Semantic: collect header highlight nodes from tree-sitter (byte space, no coordinate conversion)
+        let header_nodes = editor.http_syntax()
+            .filter(|s| s.is_valid())
+            .map(|s| collect_header_highlight_nodes(s, &source))
+            .unwrap_or_default();
 
-                // 渲染时展开 tab → 空格，原生内容不变
-                for span in &mut line_spans {
-                    if span.content.contains('\t') {
-                        let expanded: String = span.content.replace('\t', "    ");
-                        span.content = std::borrow::Cow::Owned(expanded);
+        // Render each visible real line
+        for &row in &real_lines_to_render {
+            if row >= split_lines.len() { break; }
+            let line_text = split_lines[row];
+            let line_byte_start = line_byte_offsets[row];
+
+            // Build per-character styles using semantic node approach
+            let line_styles = build_header_line_styles(line_text, line_byte_start, &header_nodes);
+
+            let mut spans: Vec<Span<'static>> = line_text.chars().enumerate()
+                .map(|(col, ch)| Span::styled(ch.to_string(), line_styles[col]))
+                .collect();
+
+            // URL param highlighting on line 0
+            if row == 0 {
+                Self::highlight_url_params(&mut spans);
+            }
+
+            // Apply modifiers (jump labels, selection, search) — skips cursor
+            Self::apply_span_modifiers(editor, row, &mut spans);
+
+            // Expand tabs
+            for span in &mut spans {
+                if span.content.contains('\t') {
+                    let expanded: String = span.content.replace('\t', "    ");
+                    span.content = std::borrow::Cow::Owned(expanded);
+                }
+            }
+
+            // Wrap long lines
+            let wrapped_lines = Self::wrap_long_line_by_chars(spans, content_width);
+            let wrapped_lines_count = wrapped_lines.len();
+
+            // Add line break markers + cursor
+            for (line_idx, mut wrapped_spans) in wrapped_lines.into_iter().enumerate() {
+                let is_last_visual_line = line_idx == wrapped_lines_count - 1;
+
+                if is_last_visual_line {
+                    if line_text.is_empty() {
+                        wrapped_spans.push(Span::styled("↩↩", THEME.marker));
+                    } else {
+                        wrapped_spans.push(Span::styled(" ↩", THEME.marker));
                     }
                 }
 
-                // 对长行进行字符级截断换行
-                // 注意：使用 content_display_width() 来计算换行，而不是 visible_text_width
-                // 因为渲染时会添加 " ↩" 标记，占 2 个字符
-                let content_width = editor.content_display_width();
-                let wrapped_lines = Self::wrap_long_line_by_chars(line_spans, content_width);
-                let wrapped_lines_count = wrapped_lines.len();
-
-                // 为每个视觉行添加换行符标记
-                for (line_idx, mut wrapped_spans) in wrapped_lines.into_iter().enumerate() {
-                    let is_last_visual_line = line_idx == wrapped_lines_count - 1;
-
-                    // 只在最后一个视觉行添加换行符标记
-                    if is_last_visual_line {
-                        if line.is_empty() {
-                            wrapped_spans.push(Span::styled("↩↩", THEME.marker));
-                        } else {
-                            wrapped_spans.push(Span::styled(" ↩", THEME.marker));
-                        }
+                if row == editor.cursor_row() {
+                    let cursor_col = editor.cursor_col();
+                    let visual_line_for_cursor = cursor_col / content_width.max(1);
+                    if line_idx == visual_line_for_cursor {
+                        let col_in_visual_line = cursor_col % content_width;
+                        Self::apply_cursor_to_line_at_col(&mut wrapped_spans, col_in_visual_line, editor);
                     }
-
-                    // 应用光标：计算光标在哪个视觉行
-                    if i == editor.cursor_row() {
-                        let cursor_col = editor.cursor_col();
-                        let visual_line_for_cursor = cursor_col / content_width.max(1);
-                        if line_idx == visual_line_for_cursor {
-                            // 光标在当前视觉行，需要调整列位置
-                            let col_in_visual_line = cursor_col % content_width;
-                            Self::apply_cursor_to_line_at_col(&mut wrapped_spans, col_in_visual_line, editor);
-                        }
-                    }
-
-                    lines.push(Line::from(wrapped_spans));
                 }
+
+                lines.push(Line::from(wrapped_spans));
             }
         }
 
+        // Handle empty viewport
         if lines.is_empty() {
             let mut spans = Vec::new();
             spans.push(Span::styled("↩", THEME.marker));
@@ -139,247 +240,14 @@ impl EditorRenderer {
             lines.push(Line::from(spans));
         }
 
-        tracing::debug!("EditorRenderer::render_editor_with_syntax exit: lines={}", lines.len());
+        tracing::debug!("EditorRenderer::render_grapheme_editor exit: lines={}", lines.len());
         lines
-    }
-
-    /// 从 HttpSyntax 构建按行索引的高亮映射（包含 headers 和 body 高亮）
-    ///
-    /// 性能优化：只初始化可见行，避免大文件卡顿（Helix 风格）
-    fn build_highlight_map_from_syntax(
-        syntax: &HttpSyntax,
-        source: &str,
-        total_line_count: usize,
-        visible_start: usize,
-        visible_end: usize,
-    ) -> Option<HighlightMap> {
-        if !syntax.is_valid() {
-            return None;
-        }
-
-        let mut map: HighlightMap = HashMap::new();
-
-        // 手动按 \r\n 分割，保留完整的字节位置对应关系
-        let lines: Vec<&str> = source.split("\r\n").collect();
-
-        // Helix 风格优化：只初始化可见行的基本 spans
-        //
-        // 之前的问题：for i in 0..line_count 会初始化所有行（如 3000 行）
-        // 现在的优化：只初始化可见行（如 30 行），性能提升 100 倍！
-        //
-        // 性能对比：
-        //   - 旧方案：3000 行 × 50 字符 = 150,000 个 Span 对象
-        //   - 新方案：30 行 × 50 字符 = 1,500 个 Span 对象
-        //   - 性能提升：100 倍
-
-        let visible_start = visible_start.min(total_line_count);
-        let visible_end = visible_end.min(total_line_count);
-
-        tracing::debug!("build_highlight_map: initializing visible lines {}..{} (total: {})",
-            visible_start, visible_end, total_line_count);
-
-        for i in visible_start..visible_end {
-            let line = lines.get(i).copied().unwrap_or("");
-            map.insert(i, Self::render_plain_line_chars(line));
-        }
-
-        // 第二步：高亮 headers 部分（使用 HttpSyntax）
-        // 只处理可见行范围内的高亮事件
-        let mut line_highlights: HashMap<usize, Vec<(usize, usize, Style)>> = HashMap::new();
-        for event in syntax.highlight_iter(source).iter() {
-            let start = event.start;
-            let end = event.end;
-            let highlight_idx = event.highlight;
-
-            let start_line = Self::byte_to_line_crlf(source, start);
-            let end_line = Self::byte_to_line_crlf(source, end.saturating_sub(1));
-
-            // Helix 风格优化：只处理可见行的高亮事件
-            if start_line >= visible_start && start_line < visible_end && start_line == end_line {
-                let start_col = Self::byte_to_col_in_line_crlf(source, start, start_line);
-                let end_col = Self::byte_to_col_in_line_crlf(source, end, start_line);
-                let style = Self::highlight_index_to_style(highlight_idx);
-
-                line_highlights.entry(start_line).or_insert_with(Vec::new).push((start_col, end_col, style));
-            }
-        }
-
-        // 第三步：对每行应用 headers 高亮样式
-        for (line_idx, highlights) in line_highlights.iter() {
-            if let Some(spans) = map.get_mut(line_idx) {
-                for (start_col, end_col, style) in highlights {
-                    // 特殊处理 HTTP/1.1 版本号
-                    let is_http_version = *line_idx == 0 && Self::is_http_version_span(spans, *start_col, *end_col);
-                    let final_style = if is_http_version && Self::is_http_11_version(spans, *start_col, *end_col) {
-                        THEME.http_version_11
-                    } else {
-                        style.clone()
-                    };
-
-                    for c_idx in *start_col..(*end_col).min(spans.len()) {
-                        spans[c_idx] = Span::styled(spans[c_idx].content.clone(), final_style.clone());
-                    }
-                }
-            }
-        }
-
-        // 第四步：对第一行（请求行）的 URL 进行参数高亮
-        tracing::debug!("build_highlight_map: checking if line 0 needs URL param highlight, visible_start={}, visible_end={}", visible_start, visible_end);
-        if visible_start <= 0 && visible_end > 0 {
-            tracing::debug!("build_highlight_map: line 0 is visible, trying to get spans");
-            if let Some(spans) = map.get_mut(&0) {
-                tracing::debug!("build_highlight_map: got spans for line 0, calling highlight_url_params");
-                Self::highlight_url_params(spans);
-            } else {
-                tracing::debug!("build_highlight_map: no spans found for line 0");
-            }
-        } else {
-            tracing::debug!("build_highlight_map: line 0 is not visible");
-        }
-
-        // 第四步：对 body 部分进行增量式子高亮（Helix 风格）
-        // 只处理可见范围内的 body 行
-        if let Some(mut body_highlighter) = syntax.body_highlighter(source) {
-            let body_start_line = Self::find_body_start_line(source);
-            if let Some(start_line) = body_start_line {
-                tracing::debug!("build_highlight_map: body found, start_line={}", start_line);
-
-                // 只计算可见范围内的 body 行高亮
-                for body_line_idx in 0..body_highlighter.line_count() {
-                    let actual_line = start_line + body_line_idx;
-
-                    // Helix 风格优化：只处理可见行
-                    if actual_line >= visible_start && actual_line < visible_end {
-                        if let Some(body_spans) = body_highlighter.next_line(body_line_idx) {
-                            if let Some(target_spans) = map.get_mut(&actual_line) {
-                                // 应用 body 高亮样式（逐字符替换）
-                                for (col_idx, span) in body_spans.iter().enumerate() {
-                                    if col_idx < target_spans.len() {
-                                        target_spans[col_idx] = Span::styled(
-                                            target_spans[col_idx].content.clone(),
-                                            span.style
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 早期退出：如果已经超出可见范围，停止处理
-                    if actual_line >= visible_end {
-                        break;
-                    }
-                }
-            }
-        }
-
-        Some(map)
-    }
-
-    /// 查找 body 起始行号
-    fn find_body_start_line(http_message: &str) -> Option<usize> {
-        for (i, line) in http_message.split("\r\n").enumerate() {
-            if i > 0 && line.trim().is_empty() {
-                // 返回空行之后的行号
-                return Some(i + 1);
-            }
-        }
-        None
-    }
-
-    /// 字节位置转行号（使用 \r\n 分割）
-    fn byte_to_line_crlf(source: &str, byte_pos: usize) -> usize {
-        let mut line = 0;
-        let mut current_pos = 0;
-
-        // 手动按 \r\n 分割
-        for line_str in source.split("\r\n") {
-            // 当前行占用的字节数 = 行内容字节数 + \r\n (2 字节)
-            let line_bytes = line_str.len() + 2;
-
-            if current_pos + line_bytes > byte_pos {
-                return line;
-            }
-
-            current_pos += line_bytes;
-            line += 1;
-        }
-
-        line
-    }
-
-    /// 计算行在整个字符串中的起始字节位置（使用 \r\n 分割）
-    fn line_start_byte_crlf(source: &str, line: usize) -> usize {
-        let mut current_pos = 0;
-
-        for (i, line_str) in source.split("\r\n").enumerate() {
-            if i >= line {
-                break;
-            }
-            // 当前行占用的字节数 = 行内容字节数 + \r\n (2 字节)
-            current_pos += line_str.len() + 2;
-        }
-
-        current_pos
-    }
-
-    /// 字节位置转行内列号（使用 \r\n 分割）
-    fn byte_to_col_in_line_crlf(source: &str, byte_pos: usize, line: usize) -> usize {
-        let line_str = source.split("\r\n").nth(line).unwrap_or("");
-        let line_start = Self::line_start_byte_crlf(source, line);
-        let relative_pos = byte_pos.saturating_sub(line_start);
-
-        let mut col = 0;
-        for (byte_offset, _) in line_str.char_indices() {
-            if byte_offset >= relative_pos {
-                break;
-            }
-            col += 1;
-        }
-        col
-    }
-
-    /// 高亮索引转样式
-    fn highlight_index_to_style(idx: u32) -> Style {
-        // 根据 tree-sitter query 的 capture index 映射到样式
-        // 新的 query 顺序：
-        // 0: @function.method (method)
-        // 1: @constant (header name)
-        // 2: @punctuation.delimiter (":")
-        // 3: @string (header value)
-        // 4: @variable (variable name)
-        // 5: @operator ("=")
-        // 6: @keyword ("@")
-        // 7: @string.special.url (URL)
-        // 8: @constant (http_version)
-        // 9: @number (status_code)
-        // 10: @string (status_text)
-        // 11: @punctuation.bracket ("{{"/"}}")
-        // 12: @string.special.path (external body path)
-        // 13: @comment (comment/request_separator)
-        match idx {
-            0 => THEME.vim_method,                           // @method
-            1 => THEME.http_header,                          // header name
-            2 => THEME.value,                                // ":"
-            3 => THEME.string,                               // header value
-            4 => THEME.value,                                // variable
-            5 => THEME.value,                                // "=" operator
-            6 => THEME.constant,                             // "@" keyword
-            7 => THEME.http_url,                             // URL
-            8 => THEME.constant,                             // http_version
-            9 => THEME.number,                               // status_code
-            10 => THEME.string,                              // status_text
-            11 => THEME.value,                               // "{{"/"}}"
-            12 => THEME.string,                              // external body path
-            13 => THEME.comment,                             // comment
-            _ => style_default(),
-        }
     }
 
     /// 渲染编辑器内容（带 Tree-sitter HTTP 语法高亮 + Body 高亮）
     pub fn render_editor(editor: &VimEditor) -> Vec<Line<'static>> {
-        // 使用 Helix 风格的同步高亮渲染
-        Self::render_editor_with_syntax(editor)
+        // 使用 grapheme 坐标系统的渲染
+        Self::render_grapheme_editor(editor)
     }
 
     /// 渲染Helix风格状态行
@@ -461,6 +329,52 @@ impl EditorRenderer {
             VimMode::Select => Style::default().fg(Color::Black).bg(THEME.vim_cursor_select),
             VimMode::Command => Style::default().fg(Color::Black).bg(THEME.vim_cursor_command),
         }
+    }
+
+
+
+    /// 渲染编辑器面板（set_viewport_size → render_editor → Paragraph → render_widget）
+    pub fn render_panel(
+        f: &mut Frame<'_>,
+        editor: &VimEditor,
+        area: Rect,
+        title: Line<'static>,
+        title_style: Style,
+        border_style: Style,
+    ) {
+        editor.set_viewport_size(area.width as usize, area.height as usize);
+        let lines = Self::render_editor(editor);
+        let paragraph = Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .title(title)
+                    .title_style(title_style)
+                    .border_style(border_style)
+                    .borders(Borders::ALL),
+            )
+            .wrap(Wrap { trim: false });
+        f.render_widget(paragraph, area);
+    }
+
+    /// 渲染自定义文本面板（不经过编辑器，直接显示提供的行内容）
+    pub fn render_panel_lines(
+        f: &mut Frame<'_>,
+        lines: Vec<Line<'static>>,
+        area: Rect,
+        title: Line<'static>,
+        title_style: Style,
+        border_style: Style,
+    ) {
+        let paragraph = Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .title(title)
+                    .title_style(title_style)
+                    .border_style(border_style)
+                    .borders(Borders::ALL),
+            )
+            .wrap(Wrap { trim: false });
+        f.render_widget(paragraph, area);
     }
 
     /// 渲染补全弹窗
@@ -579,16 +493,16 @@ impl EditorRenderer {
         Some((popup_rect, lines))
     }
 
-    /// 将行列坐标转换为字符索引
+    /// 将行列坐标转换为字符索引（基于 Rope 行内字符数）
     fn row_col_to_char_index(editor: &VimEditor, row: usize, col: usize) -> usize {
-        let content = editor.content_lines();
         let mut char_idx = 0;
-        for r in 0..row {
-            if r < content.len() {
-                char_idx += content[r].chars().count() + 1;
-            }
+        for r in 0..row.min(editor.content.len_lines()) {
+            char_idx += editor.get_line_len(r) + 1; // +1 换行分隔符
         }
-        char_idx + col.min(if row < content.len() { content[row].chars().count() } else { 0 })
+        if row < editor.content.len_lines() {
+            char_idx += col.min(editor.get_line_len(row));
+        }
+        char_idx
     }
 
     /// 检查字符索引是否在选择范围内
@@ -642,47 +556,6 @@ impl EditorRenderer {
         }
     }
 
-    /// 渲染带修饰的行（用于非 HTTP 内容的字符级基础渲染）
-    fn render_line_with_modifiers(editor: &VimEditor, row: usize, line: &str, base_style: Style) -> Vec<Span<'static>> {
-        let mut spans: Vec<Span<'static>> = line.chars()
-            .map(|c| Span::styled(c.to_string(), base_style))
-            .collect();
-
-        let candidates = editor.get_jump_label_candidates();
-        let row_labels: Vec<_> = candidates.iter().filter(|l| l.row == row).collect();
-
-        for (col, span) in spans.iter_mut().enumerate() {
-            if let Some(label) = row_labels.iter().find(|l| l.col == col) {
-                *span = Span::styled(label.label.clone(), THEME.jump_label);
-                continue;
-            }
-            let is_cursor = row == editor.cursor_row() && col == editor.cursor_col();
-            if is_cursor {
-                continue;
-            }
-            let is_selected = Self::is_in_selection_range(editor, row, col);
-            let is_search = editor.is_search_match(row, col);
-
-            if is_selected {
-                if editor.get_mode() == VimMode::Select {
-                    let original_fg = base_style.fg.unwrap_or(Color::White);
-                    span.style = style_default().fg(THEME.bg).bg(original_fg);
-                } else {
-                    span.style = span.style.bg(THEME.selection_bg);
-                }
-            } else if is_search {
-                span.style = span.style.bg(THEME.selection_bg);
-            }
-        }
-
-        spans
-    }
-
-    /// 渲染不带修饰的字符级 spans（用于 Tree-sitter 缓存行）
-    fn render_plain_line_chars(line: &str) -> Vec<Span<'static>> {
-        line.chars().map(|c| Span::styled(c.to_string(), style_default())).collect()
-    }
-
     /// 将长行按字符宽度分割成多个视觉行
     ///
     /// 策略：在可用宽度内尽可能多地放入字符
@@ -721,8 +594,8 @@ impl EditorRenderer {
     /// 在已有的字符片段序列上应用光标样式
     fn apply_cursor_to_line(editor: &VimEditor, spans: &mut Vec<Span<'static>>) {
         let col = editor.cursor_col();
+        let cursor_style = Self::get_cursor_style(editor);
         if col < spans.len() {
-            let cursor_style = Self::get_cursor_style(editor);
             spans[col] = Span::styled(
                 spans[col].content.clone(),
                 spans[col].style.patch(cursor_style),
@@ -731,14 +604,14 @@ impl EditorRenderer {
             for _ in spans.len()..col {
                 spans.push(Span::raw(" "));
             }
-            spans.push(Span::styled(" ", Self::get_cursor_style(editor)));
+            spans.push(Span::styled(" ", cursor_style));
         }
     }
 
     /// 在指定列位置应用光标样式（用于视觉行中的光标）
     fn apply_cursor_to_line_at_col(spans: &mut Vec<Span<'static>>, col: usize, editor: &VimEditor) {
+        let cursor_style = Self::get_cursor_style(editor);
         if col < spans.len() {
-            let cursor_style = Self::get_cursor_style(editor);
             spans[col] = Span::styled(
                 spans[col].content.clone(),
                 spans[col].style.patch(cursor_style),
@@ -747,7 +620,7 @@ impl EditorRenderer {
             for _ in spans.len()..col {
                 spans.push(Span::raw(" "));
             }
-            spans.push(Span::styled(" ", Self::get_cursor_style(editor)));
+            spans.push(Span::styled(" ", cursor_style));
         }
     }
 
@@ -878,38 +751,6 @@ impl EditorRenderer {
 
         tracing::debug!("highlight_url_params: done");
     }
-
-    /// 检查指定的 span 范围是否是 HTTP 版本号
-    fn is_http_version_span(spans: &[Span<'static>], start_col: usize, end_col: usize) -> bool {
-        if start_col >= spans.len() || end_col > spans.len() || start_col >= end_col {
-            return false;
-        }
-
-        // 提取范围内的文本
-        let text: String = spans[start_col..end_col.min(spans.len())]
-            .iter()
-            .map(|s| s.content.clone())
-            .collect();
-
-        // 检查是否以 "HTTP/" 开头
-        text.starts_with("HTTP/")
-    }
-
-    /// 检查指定的 span 范围是否是 HTTP/1.1 版本号
-    fn is_http_11_version(spans: &[Span<'static>], start_col: usize, end_col: usize) -> bool {
-        if start_col >= spans.len() || end_col > spans.len() || start_col >= end_col {
-            return false;
-        }
-
-        // 提取范围内的文本
-        let text: String = spans[start_col..end_col.min(spans.len())]
-            .iter()
-            .map(|s| s.content.clone())
-            .collect();
-
-        // 检查是否是 "HTTP/1.1"（不区分大小写）
-        text.to_uppercase() == "HTTP/1.1"
-    }
 }
 
 fn style_default() -> Style {
@@ -937,5 +778,137 @@ mod tests {
         assert_eq!(EditorRenderer::row_col_to_char_index(&editor, 1, 0), 7);
         assert_eq!(EditorRenderer::row_col_to_char_index(&editor, 1, 3), 10);
         assert_eq!(EditorRenderer::row_col_to_char_index(&editor, 2, 0), 14);
+    }
+
+    /// 测试 HTTP 语法高亮的完整渲染管线
+    #[test]
+    fn test_http_highlight_rendering() {
+        let http_req = "GET /api/test HTTP/1.1\r\nHost: example.com\r\nUser-Agent: test\r\n\r\n";
+        let mut editor = VimEditor::new();
+        editor.load_content(http_req);
+        editor.set_viewport_size(120, 40);
+        editor.set_cursor_position(3, 0); // 移开光标，避免覆盖 (0,0) 的样式
+
+        // 验证 http_syntax 已成功创建
+        let syntax = editor.http_syntax();
+        assert!(syntax.is_some(), "HttpSyntax should be created");
+        assert!(syntax.unwrap().is_valid(), "HttpSyntax should be valid");
+
+        // 验证 highlight_iter 产生事件
+        let content = editor.get_content();
+        let events = syntax.unwrap().highlight_iter(&content);
+        assert!(!events.is_empty(), "Should have highlight events");
+
+        // 打印事件详情
+        for e in &events {
+            let text = if e.start < content.len() && e.end <= content.len() {
+                &content[e.start..e.end]
+            } else {
+                "[OOB]"
+            };
+            eprintln!("  idx={}, byte_range={:?}, text={:?}", e.highlight, (e.start, e.end), text);
+        }
+
+        // 验证渲染输出
+        let lines = EditorRenderer::render_editor(&editor);
+        assert!(!lines.is_empty(), "Should render at least one line");
+
+        // 第一行应该是 "GET /api/test HTTP/1.1"
+        let first_line: Vec<String> = lines[0].spans.iter()
+            .map(|s| s.content.to_string())
+            .collect();
+        let first_text: String = first_line.concat();
+        eprintln!("first line text: {:?}", first_text);
+        assert!(first_text.contains("GET"), "First line should contain method");
+
+        // 验证样式：GET 应该是绿色（THEME.vim_method）
+        if let Some(get_span) = lines[0].spans.first() {
+            let fg = get_span.style.fg;
+            eprintln!("GET span style: fg={:?}, content={:?}", fg, get_span.content);
+            assert_eq!(fg, THEME.vim_method.fg, "GET should use THEME.vim_method color");
+        }
+
+        // 验证 HTTP/1.1 有自定义样式（THEME.http_version_11 = RED）
+        let first_line_text: String = lines[0].spans.iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        let http_version_start = first_line_text.find("HTTP/").unwrap_or(0);
+        if http_version_start > 0 && http_version_start < lines[0].spans.len() {
+            let version_span = &lines[0].spans[http_version_start];
+            let fg = version_span.style.fg;
+            eprintln!("HTTP/1.1 span style: fg={:?}", fg);
+            // HTTP/1.1 应该使用 THEME.http_version_11 (RED)
+            assert_eq!(fg, THEME.http_version_11.fg, "HTTP/1.1 should use THEME.http_version_11");
+        }
+
+        // 验证 header 名称 "Host:" 有样式
+        let line1_text: String = lines[1].spans.iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        eprintln!("header line: {:?}", line1_text);
+        assert!(line1_text.contains("Host"), "Line 1 should contain Host header");
+
+        // 验证 header 名称 span 是蓝色（THEME.http_header）
+        if lines.len() > 1 {
+            for span in &lines[1].spans {
+                if span.content.contains("Host") {
+                    eprintln!("Host span style: fg={:?}", span.style.fg);
+                    assert_eq!(span.style.fg, THEME.http_header.fg, "Host header should use THEME.http_header");
+                    break;
+                }
+            }
+        }
+    }
+
+    /// 测试不包含 body 的 HTTP 响应渲染
+    #[test]
+    fn test_http_response_rendering() {
+        let http_resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n";
+        let mut editor = VimEditor::new();
+        editor.load_content(http_resp);
+        editor.set_viewport_size(120, 40);
+
+        let lines = EditorRenderer::render_editor(&editor);
+        assert!(!lines.is_empty(), "Should render at least one line");
+
+        let line0: String = lines[0].spans.iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        eprintln!("response line 0: {:?}", line0);
+        assert!(line0.contains("HTTP/1.1"), "First line should contain HTTP version");
+        assert!(line0.contains("200"), "First line should contain status code");
+        assert!(line0.contains("OK"), "First line should contain status text");
+    }
+
+    /// 测试带 body 的 HTTP 响应渲染
+    #[test]
+    fn test_http_body_rendering() {
+        let http_resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"status\":\"ok\"}";
+        let mut editor = VimEditor::new();
+        editor.load_content(http_resp);
+        editor.set_viewport_size(120, 40);
+
+        let lines = EditorRenderer::render_editor(&editor);
+
+        // 验证 body 行被渲染
+        let last_line: String = lines.last().unwrap().spans.iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        eprintln!("body line: {:?}", last_line);
+        assert!(last_line.contains("status"), "Body line should contain JSON");
+    }
+
+    /// 测试 HTTP 语法高亮中捕获索引映射的正确性
+    #[test]
+    fn test_capture_index_mapping() {
+        // @number (status_code) → THEME.number (ORANGE)
+        let style_8 = capture_index_to_style(8);
+        assert_eq!(style_8.fg, THEME.number.fg,
+            "Capture index 8 (@number/status_code) should use THEME.number");
+
+        // @punctuation.bracket → THEME.value (TEXT)
+        let style_9 = capture_index_to_style(9);
+        assert_eq!(style_9.fg, THEME.value.fg,
+            "Capture index 9 (@punctuation.bracket) should use THEME.value");
     }
 }

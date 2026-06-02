@@ -12,4 +12,4 @@ pub mod proxy_engine;
 
 pub use view::{View, PanelFocus};
 pub use logging::{Logger, LogContext};
-pub use events::{AppEvent, EventBus};
+pub use events::{AppEvent, EventBus, HelpEvent};

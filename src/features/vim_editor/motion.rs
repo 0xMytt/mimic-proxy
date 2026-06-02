@@ -19,7 +19,7 @@ impl VimEditor {
         let max_col = self.get_line_len(self.cursor_row);
         if self.cursor_col < max_col {
             self.cursor_col += 1;
-        } else if self.cursor_row + 1 < self.content.len() {
+        } else if self.cursor_row + 1 < self.content.len_lines() {
             self.cursor_row += 1;
             self.cursor_col = 0;
         }
@@ -33,7 +33,7 @@ impl VimEditor {
     }
 
     pub(super) fn move_down(&mut self) {
-        if self.cursor_row + 1 < self.content.len() {
+        if self.cursor_row + 1 < self.content.len_lines() {
             self.cursor_row += 1;
             self.cursor_col = self.cursor_col.min(self.get_line_len(self.cursor_row));
         }
@@ -111,7 +111,7 @@ impl VimEditor {
         }
 
         // 需要跨到下一行
-        if self.cursor_row + 1 < self.content.len() {
+        if self.cursor_row + 1 < self.content.len_lines() {
             self.cursor_row += 1;
             let next_line_len = self.get_line_len(self.cursor_row);
             // 移动到下一行的第一个视觉行的相同偏移位置
@@ -124,7 +124,7 @@ impl VimEditor {
     }
 
     pub(super) fn move_line_first_non_blank(&mut self) {
-        let line = &self.content[self.cursor_row];
+        let line = self.content.line(self.cursor_row);
         let chars: Vec<char> = line.chars().collect();
         self.cursor_col = 0;
         while self.cursor_col < chars.len() && chars[self.cursor_col].is_whitespace() {
@@ -137,10 +137,10 @@ impl VimEditor {
     }
 
     pub(super) fn move_next_long_word(&mut self) {
-        let line = &self.content[self.cursor_row];
+        let line = self.content.line(self.cursor_row);
         let chars: Vec<char> = line.chars().collect();
         if self.cursor_col >= chars.len() {
-            if self.cursor_row + 1 < self.content.len() {
+            if self.cursor_row + 1 < self.content.len_lines() {
                 self.cursor_row += 1;
                 self.cursor_col = 0;
             }
@@ -155,10 +155,10 @@ impl VimEditor {
     }
 
     pub(super) fn move_next_short_word(&mut self) {
-        let line = &self.content[self.cursor_row];
+        let line = self.content.line(self.cursor_row);
         let chars: Vec<char> = line.chars().collect();
         if self.cursor_col >= chars.len() {
-            if self.cursor_row + 1 < self.content.len() {
+            if self.cursor_row + 1 < self.content.len_lines() {
                 self.cursor_row += 1;
                 self.cursor_col = 0;
             }
@@ -208,7 +208,7 @@ impl VimEditor {
         if self.cursor_col == 0 {
             if self.cursor_row > 0 {
                 self.cursor_row -= 1;
-                self.cursor_col = self.content[self.cursor_row].chars().count();
+                self.cursor_col = self.content.line(self.cursor_row).len_chars();
             } else {
                 return;
             }
@@ -216,7 +216,7 @@ impl VimEditor {
 
         // 跳过当前单词
         loop {
-            let line = &self.content[self.cursor_row];
+            let line = self.content.line(self.cursor_row);
             let chars: Vec<char> = line.chars().collect();
 
             // 在当前行向前跳过空白
@@ -227,7 +227,7 @@ impl VimEditor {
             // 如果到达行首且还有上一行，继续到上一行
             if self.cursor_col == 0 && self.cursor_row > 0 {
                 self.cursor_row -= 1;
-                self.cursor_col = self.content[self.cursor_row].chars().count();
+                self.cursor_col = self.content.line(self.cursor_row).len_chars();
                 continue;
             }
 
@@ -235,7 +235,7 @@ impl VimEditor {
         }
 
         // 移动到上一个单词开头
-        let line = &self.content[self.cursor_row];
+        let line = self.content.line(self.cursor_row);
         let chars: Vec<char> = line.chars().collect();
         while self.cursor_col > 0 && !chars[self.cursor_col - 1].is_whitespace() {
             self.cursor_col -= 1;
@@ -247,7 +247,7 @@ impl VimEditor {
         if self.cursor_col == 0 {
             if self.cursor_row > 0 {
                 self.cursor_row -= 1;
-                self.cursor_col = self.content[self.cursor_row].chars().count();
+                self.cursor_col = self.content.line(self.cursor_row).len_chars();
             } else {
                 return;
             }
@@ -260,14 +260,14 @@ impl VimEditor {
 
         // 跳过空白（可能跨行）
         loop {
-            let line = &self.content[self.cursor_row];
+            let line = self.content.line(self.cursor_row);
             let chars: Vec<char> = line.chars().collect();
 
             // 边界检查：如果是空行，直接去上一行
             if chars.is_empty() {
                 if self.cursor_row > 0 {
                     self.cursor_row -= 1;
-                    self.cursor_col = self.content[self.cursor_row].chars().count();
+                    self.cursor_col = self.content.line(self.cursor_row).len_chars();
                     // 先向前移动一步
                     if self.cursor_col > 0 {
                         self.cursor_col -= 1;
@@ -290,7 +290,7 @@ impl VimEditor {
             // 如果到达行首且还有上一行，继续到上一行
             if self.cursor_col == 0 && self.cursor_row > 0 {
                 self.cursor_row -= 1;
-                self.cursor_col = self.content[self.cursor_row].chars().count();
+                self.cursor_col = self.content.line(self.cursor_row).len_chars();
                 // 先向前移动一步
                 if self.cursor_col > 0 {
                     self.cursor_col -= 1;
@@ -302,7 +302,7 @@ impl VimEditor {
         }
 
         // 移动到上一个单词开头（使用 word_boundary 判断）
-        let line = &self.content[self.cursor_row];
+        let line = self.content.line(self.cursor_row);
         let chars: Vec<char> = line.chars().collect();
 
         if !chars.is_empty() && self.cursor_col < chars.len() && !chars[self.cursor_col].is_whitespace() {
@@ -318,7 +318,7 @@ impl VimEditor {
     }
 
     pub(super) fn move_next_long_word_end(&mut self) {
-        let line = &self.content[self.cursor_row];
+        let line = self.content.line(self.cursor_row);
         let chars: Vec<char> = line.chars().collect();
         let mut pos = self.cursor_col;
         while pos < chars.len() && chars[pos].is_whitespace() {
@@ -331,7 +331,7 @@ impl VimEditor {
     }
 
     pub(super) fn move_next_short_word_end(&mut self) {
-        let line = &self.content[self.cursor_row];
+        let line = self.content.line(self.cursor_row);
         let chars: Vec<char> = line.chars().collect();
         let mut pos = self.cursor_col;
 
@@ -372,8 +372,8 @@ impl VimEditor {
     }
 
     pub(super) fn move_last_line(&mut self) {
-        if !self.content.is_empty() {
-            self.cursor_row = self.content.len() - 1;
+        if self.content.len_lines() != 0 {
+            self.cursor_row = self.content.len_lines() - 1;
         }
         self.cursor_col = 0;
     }
@@ -393,7 +393,7 @@ impl VimEditor {
     }
 
     pub(super) fn select_next_tag(&mut self) {
-        let total_rows = self.content.len();
+        let total_rows = self.content.len_lines();
         if total_rows == 0 {
             return;
         }
@@ -418,7 +418,7 @@ impl VimEditor {
     }
 
     pub(super) fn select_prev_tag(&mut self) {
-        let total_rows = self.content.len();
+        let total_rows = self.content.len_lines();
         if total_rows == 0 {
             return;
         }
@@ -454,7 +454,7 @@ impl VimEditor {
         let vh = self.viewport_height.load(std::sync::atomic::Ordering::Relaxed);
         let visible_text_height = vh.saturating_sub(2).max(1);
         let target = self.scroll_row + visible_text_height / 2;
-        self.cursor_row = target.min(self.content.len().saturating_sub(1));
+        self.cursor_row = target.min(self.content.len_lines().saturating_sub(1));
         self.cursor_col = 0;
     }
 
@@ -464,7 +464,7 @@ impl VimEditor {
         const SCROLLOFF: usize = 3;
         let scrolloff = SCROLLOFF.min(visible_text_height.saturating_sub(1) / 2);
         let target = self.scroll_row + visible_text_height.saturating_sub(1).saturating_sub(scrolloff);
-        self.cursor_row = target.min(self.content.len().saturating_sub(1));
+        self.cursor_row = target.min(self.content.len_lines().saturating_sub(1));
         self.cursor_col = 0;
     }
 
@@ -472,11 +472,11 @@ impl VimEditor {
         let vh = self.viewport_height.load(std::sync::atomic::Ordering::Relaxed);
         let visible_text_height = vh.saturating_sub(2).max(1);
         let delta = visible_text_height / 2;
-        let max_scroll = self.content.len().saturating_sub(visible_text_height);
+        let max_scroll = self.content.len_lines().saturating_sub(visible_text_height);
         let new_scroll = (self.scroll_row + delta).min(max_scroll);
         let actual_delta = new_scroll.saturating_sub(self.scroll_row);
         self.scroll_row = new_scroll;
-        let max_row = self.content.len().saturating_sub(1);
+        let max_row = self.content.len_lines().saturating_sub(1);
         self.cursor_row = (self.cursor_row + actual_delta).min(max_row);
         self.cursor_col = self.cursor_col.min(self.get_line_len(self.cursor_row));
     }
@@ -495,13 +495,13 @@ impl VimEditor {
     pub(super) fn scroll_line_down(&mut self) {
         let vh = self.viewport_height.load(std::sync::atomic::Ordering::Relaxed);
         let visible_text_height = vh.saturating_sub(2).max(1);
-        let max_scroll = self.content.len().saturating_sub(visible_text_height);
+        let max_scroll = self.content.len_lines().saturating_sub(visible_text_height);
         let new_scroll = (self.scroll_row + 1).min(max_scroll);
         if new_scroll == self.scroll_row {
             return;
         }
         self.scroll_row = new_scroll;
-        let max_row = self.content.len().saturating_sub(1);
+        let max_row = self.content.len_lines().saturating_sub(1);
         self.cursor_row = (self.cursor_row + 1).min(max_row);
         self.cursor_col = self.cursor_col.min(self.get_line_len(self.cursor_row));
     }
@@ -517,7 +517,7 @@ impl VimEditor {
 
     pub(super) fn goto_last_edit(&mut self) {
         if let Some((row, col)) = self.last_edit_position {
-            self.cursor_row = row.min(self.content.len().saturating_sub(1));
+            self.cursor_row = row.min(self.content.len_lines().saturating_sub(1));
             self.cursor_col = col.min(self.get_line_len(self.cursor_row));
         }
     }

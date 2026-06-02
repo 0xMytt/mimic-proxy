@@ -2,6 +2,7 @@ use crossterm::event::KeyCode;
 use crate::features::vim_editor::mode::VimMode;
 use crate::features::codec::{Codec, AsciiCodec, Base64Codec, HexCodec, HtmlCodec, Rot13Codec, UrlCodec, Utf16Codec, Utf8Codec};
 use crate::shared::infrastructure::line_input::LineEditMode;
+use super::line_utils::{line_content, lines_content};
 use super::VimEditor;
 
 impl VimEditor {
@@ -9,16 +10,15 @@ impl VimEditor {
         let handled = self.line_input.handle_key(key, ctrl_pressed, shift_pressed);
 
         if !handled {
-            // Let other handlers process unhandled keys
             return;
         }
 
         if key == KeyCode::Esc {
             self.mode = VimMode::Normal;
+            self.line_input.deactivate();
             return;
         }
 
-        // Handle Enter key separately to check for submission
         if key == KeyCode::Enter {
             if self.line_input.mode == LineEditMode::Command {
                 if !self.line_input.input_text().is_empty() {
@@ -108,7 +108,8 @@ impl VimEditor {
         }
 
         let lower_query = query.to_lowercase();
-        for (row, line) in self.content.iter().enumerate() {
+        for row in 0..self.content.len_lines() {
+            let line = self.content.line(row).to_string();
             let lower_line = line.to_lowercase();
             let mut start = 0;
             while let Some(col) = lower_line[start..].find(&lower_query) {
@@ -141,8 +142,9 @@ impl VimEditor {
 
         match regex::RegexBuilder::new(pattern).case_insensitive(true).build() {
             Ok(re) => {
-                for (row, line) in self.content.iter().enumerate() {
-                    for mat in re.find_iter(line) {
+                for row in 0..self.content.len_lines() {
+                    let line = self.content.line(row).to_string();
+                    for mat in re.find_iter(&line) {
                         self.search_matches.push((row, mat.start(), mat.end()));
                     }
                 }
@@ -200,12 +202,12 @@ impl VimEditor {
             return;
         }
 
-        if self.content.is_empty() {
+        if self.content.len_lines() == 0 {
             self.action_feedback = "No content to modify".to_string();
             return;
         }
 
-        let first_line = self.content[0].clone();
+        let first_line = self.content.line(0).to_string();
         let parts: Vec<&str> = first_line.splitn(3, ' ').collect();
 
         if parts.len() < 2 {
@@ -216,8 +218,12 @@ impl VimEditor {
         // Save state for undo
         self.save_old_state();
 
-        let new_line = format!("{} {}", method.to_uppercase(), &first_line[parts[0].len()..]);
-        self.content[0] = new_line;
+                let new_line = format!("{} {}", method.to_uppercase(), &first_line[parts[0].len()..]);
+        let end = self.content.line_to_char(1);
+        let needs_newline = self.content.len_lines() > 1;
+        let text = if needs_newline { format!("{}\n", new_line) } else { new_line };
+        self.content.remove(0..end);
+        self.content.insert(0, &text);
         self.modified = true;
 
         // Commit revision for undo/redo
@@ -226,43 +232,95 @@ impl VimEditor {
         self.action_feedback = format!("Method changed to {}", method.to_uppercase());
     }
 
-    /// Format body content (:fmt json/xml)
-    fn cmd_format(&mut self, format_type: &str) {
+    /// Format body content (:fmt json/xml/html)
+    pub(super) fn cmd_format(&mut self, format_type: &str) {
         let format_type = format_type.to_lowercase();
 
         match format_type.as_str() {
+            "enable" => {
+                self.fmt_enabled = true;
+                self.action_feedback = "Auto-format enabled for Replay responses".to_string();
+            }
+            "disable" => {
+                self.fmt_enabled = false;
+                self.action_feedback = "Auto-format disabled".to_string();
+            }
             "json" => self.format_json(),
             "xml" => self.format_xml(),
+            "html" => self.format_html(),
+            "" => match self.detect_format_type() {
+                Some("json") => {
+                    self.action_feedback = "Detected Content-Type: json".to_string();
+                    self.format_json();
+                }
+                Some("xml") => {
+                    self.action_feedback = "Detected Content-Type: xml".to_string();
+                    self.format_xml();
+                }
+                Some("html") => {
+                    self.action_feedback = "Detected Content-Type: html".to_string();
+                    self.format_html();
+                }
+                _ => {
+                    self.action_feedback =
+                        "Could not detect format. Use :fmt <json|xml|html|enable|disable>".to_string();
+                }
+            },
             _ => {
-                self.action_feedback = "Usage: :fmt <json|xml>".to_string();
+                self.action_feedback =
+                    "Usage: :fmt <json|xml|html|enable|disable>".to_string();
             }
         }
+    }
+
+    /// Detect format type from Content-Type header in the editor content
+    fn detect_format_type(&self) -> Option<&'static str> {
+        for i in 0..self.content.len_lines() {
+            let line = line_content(&self.content, i);
+            if line.is_empty() {
+                break;
+            }
+            let lower = line.to_lowercase();
+            if lower.starts_with("content-type:") {
+                let value = line["content-type:".len()..].trim();
+                let mime = value.split(';').next()?.trim().to_lowercase();
+                return match mime.as_str() {
+                    "application/json" => Some("json"),
+                    "text/html" | "application/xhtml+xml" => Some("html"),
+                    "application/xml" | "text/xml" => Some("xml"),
+                    _ => None,
+                };
+            }
+        }
+        None
     }
 
     /// Format JSON body
     fn format_json(&mut self) {
         let body_start = self.find_body_start();
-        if body_start.is_none() || body_start.unwrap() >= self.content.len() {
+        if body_start.is_none() || body_start.unwrap() >= self.content.len_lines() {
             self.action_feedback = "No body found to format".to_string();
             return;
         }
 
         let start = body_start.unwrap();
-        let body: String = self.content[start..].join("\n");
+        let body: String = lines_content(&self.content, start..self.content.len_lines());
 
         match serde_json::from_str::<serde_json::Value>(&body) {
             Ok(value) => {
-                // Save state for undo
                 self.save_old_state();
 
                 let formatted = serde_json::to_string_pretty(&value).unwrap_or_default();
                 let formatted_lines: Vec<String> = formatted.lines().map(|s| s.to_string()).collect();
 
-                self.content.truncate(start);
-                self.content.extend(formatted_lines);
+                let start_char = self.content.line_to_char(start);
+                self.content.remove(start_char..);
+                let new_text = formatted_lines.join("\n");
+                if !new_text.is_empty() {
+                    self.content.insert(start_char, &new_text);
+                }
                 self.modified = true;
 
-                // Commit revision for undo/redo
                 self.commit_revision();
 
                 self.action_feedback = "JSON formatted".to_string();
@@ -273,144 +331,323 @@ impl VimEditor {
         }
     }
 
-    /// Format XML body (basic indentation)
+    /// Format XML/HTML body using quick-xml
+    fn format_markup(&self, input: &str, is_html: bool) -> Result<String, String> {
+        use quick_xml::events::Event;
+        use quick_xml::Reader;
+        use quick_xml::Writer;
+
+        const VOID_TAGS: &[&[u8]] = &[
+            b"area", b"base", b"br", b"col", b"embed", b"hr", b"img", b"input",
+            b"link", b"meta", b"param", b"source", b"track", b"wbr",
+        ];
+
+        // For HTML, self-close void elements so they produce Empty events
+        let normalized = if is_html {
+            Self::normalize_html_voids(input)
+        } else {
+            input.to_string()
+        };
+
+        let mut reader = Reader::from_str(&normalized);
+        reader.config_mut().check_end_names = false;
+
+        let mut writer = Writer::new_with_indent(Vec::new(), b' ', 2);
+        let mut prev_was_void = false;
+        let mut buf = Vec::new();
+
+        loop {
+            let event = reader.read_event_into(&mut buf);
+            match event {
+                Ok(Event::Start(ref e)) => {
+                    prev_was_void = false;
+                    writer
+                        .write_event(Event::Start(e.clone()))
+                        .map_err(|e| format!("Write error: {}", e))?;
+                }
+                Ok(Event::End(ref e)) => {
+                    prev_was_void = false;
+                    writer
+                        .write_event(Event::End(e.clone()))
+                        .map_err(|e| format!("Write error: {}", e))?;
+                }
+                Ok(Event::Empty(ref e)) => {
+                    writer
+                        .write_event(Event::Empty(e.clone()))
+                        .map_err(|e| format!("Write error: {}", e))?;
+                    prev_was_void = is_html
+                        && VOID_TAGS.iter().any(|&v| v.eq_ignore_ascii_case(e.name().as_ref()));
+                }
+                Ok(Event::Text(ref e)) => {
+                    let text = String::from_utf8_lossy(e.as_ref()).to_string();
+                    let text = if prev_was_void {
+                        prev_was_void = false;
+                        let trimmed = text.trim_start();
+                        if trimmed.is_empty() {
+                            None
+                        } else if trimmed.starts_with('\n') {
+                            Some(trimmed.to_string())
+                        } else {
+                            Some(format!("\n{}", trimmed))
+                        }
+                    } else if text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(text)
+                    };
+                    if let Some(ref text) = text {
+                        writer
+                            .write_event(Event::Text(quick_xml::events::BytesText::new(text.as_str())))
+                            .map_err(|e| format!("Write error: {}", e))?;
+                    }
+                }
+                Ok(Event::Comment(ref e)) => {
+                    prev_was_void = false;
+                    writer
+                        .write_event(Event::Comment(e.clone()))
+                        .map_err(|e| format!("Write error: {}", e))?;
+                }
+                Ok(Event::CData(ref e)) => {
+                    prev_was_void = false;
+                    writer
+                        .write_event(Event::CData(e.clone()))
+                        .map_err(|e| format!("Write error: {}", e))?;
+                }
+                Ok(Event::Decl(ref e)) => {
+                    prev_was_void = false;
+                    writer
+                        .write_event(Event::Decl(e.clone()))
+                        .map_err(|e| format!("Write error: {}", e))?;
+                }
+                Ok(Event::PI(ref e)) => {
+                    prev_was_void = false;
+                    writer
+                        .write_event(Event::PI(e.clone()))
+                        .map_err(|e| format!("Write error: {}", e))?;
+                }
+                Ok(Event::DocType(ref e)) => {
+                    prev_was_void = false;
+                    writer
+                        .write_event(Event::DocType(e.clone()))
+                        .map_err(|e| format!("Write error: {}", e))?;
+                }
+                Ok(Event::Eof) => break,
+                Err(e) => return Err(format!("Parse error: {}", e)),
+            }
+            buf.clear();
+        }
+
+        let result = writer.into_inner();
+        let output = String::from_utf8(result)
+            .map_err(|e| format!("UTF-8 error: {}", e))?;
+
+        Ok(output.trim_end().to_string())
+    }
+
+    /// Convert HTML void elements to self-closing form (e.g. `<br>` → `<br/>`)
+    fn normalize_html_voids(html: &str) -> String {
+        const VOID_TAGS: &[&[u8]] = &[
+            b"area", b"base", b"br", b"col", b"embed", b"hr", b"img", b"input",
+            b"link", b"meta", b"param", b"source", b"track", b"wbr",
+        ];
+
+        let bytes = html.as_bytes();
+        let mut result = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+
+        while i < bytes.len() {
+            if bytes[i] == b'<' {
+                // Peek ahead for tag name
+                let tag_start = i + 1;
+                let mut tag_end = tag_start;
+                while tag_end < bytes.len() && !bytes[tag_end].is_ascii_whitespace() && bytes[tag_end] != b'>' && bytes[tag_end] != b'/' {
+                    tag_end += 1;
+                }
+                let tag_name = &bytes[tag_start..tag_end];
+                let is_void = tag_end > tag_start && VOID_TAGS.iter().any(|&v| {
+                    v.len() == tag_name.len() && v.eq_ignore_ascii_case(tag_name)
+                });
+
+                if is_void {
+                    // Find the end of this tag: look for `>`
+                    let mut close = tag_end;
+                    while close < bytes.len() && bytes[close] != b'>' {
+                        close += 1;
+                    }
+                    if close < bytes.len() {
+                        // Write < + tag name
+                        result.extend_from_slice(&bytes[i..tag_end]);
+                        // Copy attributes but strip trailing / and whitespace
+                        let mut attr_end = close;
+                        while attr_end > tag_end && (bytes[attr_end - 1] == b'/' || bytes[attr_end - 1].is_ascii_whitespace()) {
+                            attr_end -= 1;
+                        }
+                        if attr_end > tag_end {
+                            result.extend_from_slice(&bytes[tag_end..attr_end]);
+                        }
+                        result.push(b'/');
+                        result.push(b'>');
+                        i = close + 1;
+                        continue;
+                    }
+                }
+            }
+            result.push(bytes[i]);
+            i += 1;
+        }
+
+        String::from_utf8(result).unwrap_or_else(|_| html.to_string())
+    }
+
+    /// Format XML body using quick-xml
     fn format_xml(&mut self) {
         let body_start = self.find_body_start();
-        if body_start.is_none() || body_start.unwrap() >= self.content.len() {
+        if body_start.is_none() || body_start.unwrap() >= self.content.len_lines() {
             self.action_feedback = "No body found to format".to_string();
             return;
         }
 
         let start = body_start.unwrap();
-        let body: String = self.content[start..].join("\n");
+        let body: String = lines_content(&self.content, start..self.content.len_lines());
 
-        // Save state for undo
-        self.save_old_state();
-
-        // Basic XML formatting
-        let formatted = self.format_xml_indent(&body);
-        let formatted_lines: Vec<String> = formatted.lines().map(|s| s.to_string()).collect();
-
-        self.content.truncate(start);
-        self.content.extend(formatted_lines);
-        self.modified = true;
-
-        // Commit revision for undo/redo
-        self.commit_revision();
-
-        self.action_feedback = "XML formatted (basic)".to_string();
-    }
-
-    /// Basic XML formatting with indentation
-    fn format_xml_indent(&self, xml: &str) -> String {
-        let mut result = String::new();
-        let mut indent: usize = 0;
-
-        for line in xml.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
+        match self.format_markup(&body, false) {
+            Ok(formatted) => {
+                self.save_old_state();
+                let start_char = self.content.line_to_char(start);
+                self.content.remove(start_char..);
+                self.content.insert(start_char, &formatted);
+                self.modified = true;
+                self.commit_revision();
+                self.action_feedback = "XML formatted".to_string();
             }
-
-            // Decrease indent for closing tags
-            if trimmed.starts_with("</") {
-                indent = indent.saturating_sub(1);
-            }
-
-            result.push_str("  ".repeat(indent).as_str());
-            result.push_str(trimmed);
-            result.push('\n');
-
-            // Increase indent for opening tags (not self-closing)
-            if trimmed.starts_with('<') && !trimmed.starts_with("</") && !trimmed.ends_with("/>") && !trimmed.starts_with("<?") {
-                indent += 1;
+            Err(e) => {
+                self.action_feedback = format!("XML format error: {}", e);
             }
         }
-
-        result.trim_end().to_string()
     }
 
-    /// Encode selection or body (:enc <codec>)
-    fn cmd_encode(&mut self, codec_name: &str, print_only: bool) {
-        let codec = self.get_codec(codec_name);
-        if codec.is_none() {
-            self.action_feedback = "Available: ascii, utf-8, utf-16, base64, url, html, hex, rot13".to_string();
+    /// Format HTML body using quick-xml (HTML mode)
+    fn format_html(&mut self) {
+        let body_start = self.find_body_start();
+        if body_start.is_none() || body_start.unwrap() >= self.content.len_lines() {
+            self.action_feedback = "No body found to format".to_string();
             return;
         }
 
-        let codec = codec.unwrap();
-        let text = self.get_selection_or_body();
+        let start = body_start.unwrap();
+        let body: String = lines_content(&self.content, start..self.content.len_lines());
 
-        match codec.encode(&text) {
-            Ok(encoded) => {
-                if print_only {
-                    self.action_feedback = format!("Encoded: {}", encoded);
-                } else {
-                    // Check if we have a selection
-                    if self.visual_start.is_some() {
-                        // Determine if cursor is at start or end of selection
-                        let (start_row, start_col) = self.visual_start.unwrap();
-                        let cursor_at_end = if start_row < self.cursor_row {
-                            true
-                        } else if start_row > self.cursor_row {
-                            false
-                        } else {
-                            start_col < self.cursor_col
-                        };
-
-                        self.replace_text_with_selection(&encoded, cursor_at_end);
-                    } else {
-                        // No selection, replace body
-                        self.replace_selection_or_body(&encoded);
-                    }
-                    self.action_feedback = format!("Encoded with {}", codec.name());
-                }
+        match self.format_markup(&body, true) {
+            Ok(formatted) => {
+                self.save_old_state();
+                let start_char = self.content.line_to_char(start);
+                self.content.remove(start_char..);
+                self.content.insert(start_char, &formatted);
+                self.modified = true;
+                self.commit_revision();
+                self.action_feedback = "HTML formatted".to_string();
             }
             Err(e) => {
-                self.action_feedback = format!("Encoding failed: {}", e);
+                self.action_feedback = format!("HTML format error: {}", e);
             }
         }
     }
 
-    /// Decode selection or body (:dec <codec>)
-    fn cmd_decode(&mut self, codec_name: &str, print_only: bool) {
-        let codec = self.get_codec(codec_name);
-        if codec.is_none() {
-            self.action_feedback = "Available: ascii, utf-8, utf-16, base64, url, html, hex, rot13".to_string();
-            return;
+    /// Encode selection or body (:enc <codec1>,<codec2>,... / :enc base64,,;)
+    fn cmd_encode(&mut self, codec_args: &str, print_only: bool) {
+        let spec = codec_args.split(';').next().unwrap_or("");
+        let raw_names: Vec<&str> = spec.split(',').map(|s| s.trim()).collect();
+        let names = resolve_codec_names(&raw_names);
+
+        let mut codecs: Vec<Box<dyn Codec>> = Vec::new();
+        for name in &names {
+            if let Some(c) = self.get_codec(name) {
+                codecs.push(c);
+            } else {
+                self.action_feedback = "Available: ascii, utf-8, utf-16, base64, url, html, hex, rot13".to_string();
+                return;
+            }
         }
 
-        let codec = codec.unwrap();
-        let text = self.get_selection_or_body();
+        let mut text = self.get_selection_or_body();
+        let names_joined = names.join(", ");
 
-        match codec.decode(&text) {
-            Ok(decoded) => {
-                if print_only {
-                    self.action_feedback = format!("Decoded: {}", decoded);
-                } else {
-                    // Check if we have a selection
-                    if self.visual_start.is_some() {
-                        // Determine if cursor is at start or end of selection
-                        let (start_row, start_col) = self.visual_start.unwrap();
-                        let cursor_at_end = if start_row < self.cursor_row {
-                            true
-                        } else if start_row > self.cursor_row {
-                            false
-                        } else {
-                            start_col < self.cursor_col
-                        };
-
-                        self.replace_text_with_selection(&decoded, cursor_at_end);
-                    } else {
-                        // No selection, replace body
-                        self.replace_selection_or_body(&decoded);
-                    }
-                    self.action_feedback = format!("Decoded with {}", codec.name());
+        for codec in &codecs {
+            match codec.encode(&text) {
+                Ok(result) => text = result,
+                Err(e) => {
+                    self.action_feedback = format!("Encoding failed at {}: {}", codec.name(), e);
+                    return;
                 }
             }
-            Err(e) => {
-                self.action_feedback = format!("Decoding failed: {}", e);
+        }
+
+        if print_only {
+            self.action_feedback = format!("Encoded: {}", text);
+        } else {
+            if self.visual_start.is_some() {
+                let (start_row, start_col) = self.visual_start.unwrap();
+                let cursor_at_end = if start_row < self.cursor_row {
+                    true
+                } else if start_row > self.cursor_row {
+                    false
+                } else {
+                    start_col < self.cursor_col
+                };
+                self.replace_text_with_selection(&text, cursor_at_end);
+            } else {
+                self.replace_selection_or_body(&text);
             }
+            self.action_feedback = format!("Encoded with {}", names_joined);
+        }
+    }
+
+    /// Decode selection or body (:dec <codec1>,<codec2>,...)
+    fn cmd_decode(&mut self, codec_args: &str, print_only: bool) {
+        let spec = codec_args.split(';').next().unwrap_or("");
+        let raw_names: Vec<&str> = spec.split(',').map(|s| s.trim()).collect();
+        let names = resolve_codec_names(&raw_names);
+
+        let mut codecs: Vec<Box<dyn Codec>> = Vec::new();
+        for name in &names {
+            if let Some(c) = self.get_codec(name) {
+                codecs.push(c);
+            } else {
+                self.action_feedback = "Available: ascii, utf-8, utf-16, base64, url, html, hex, rot13".to_string();
+                return;
+            }
+        }
+
+        let mut text = self.get_selection_or_body();
+        let names_joined = names.join(", ");
+
+        for codec in &codecs {
+            match codec.decode(&text) {
+                Ok(result) => text = result,
+                Err(e) => {
+                    self.action_feedback = format!("Decoding failed at {}: {}", codec.name(), e);
+                    return;
+                }
+            }
+        }
+
+        if print_only {
+            self.action_feedback = format!("Decoded: {}", text);
+        } else {
+            if self.visual_start.is_some() {
+                let (start_row, start_col) = self.visual_start.unwrap();
+                let cursor_at_end = if start_row < self.cursor_row {
+                    true
+                } else if start_row > self.cursor_row {
+                    false
+                } else {
+                    start_col < self.cursor_col
+                };
+                self.replace_text_with_selection(&text, cursor_at_end);
+            } else {
+                self.replace_selection_or_body(&text);
+            }
+            self.action_feedback = format!("Decoded with {}", names_joined);
         }
     }
 
@@ -436,7 +673,8 @@ impl VimEditor {
 
             let mut result = String::new();
             if start_row == end_row {
-                if let Some(line) = self.content.get(start_row) {
+                if start_row < self.content.len_lines() {
+                    let line = self.content.line(start_row).to_string();
                     let (s, e) = if start_col <= end_col {
                         (start_col, end_col)
                     } else {
@@ -451,7 +689,8 @@ impl VimEditor {
             } else {
                 let (first_row, last_row) = if start_row <= end_row { (start_row, end_row) } else { (end_row, start_row) };
                 for row in first_row..=last_row {
-                    if let Some(line) = self.content.get(row) {
+                    if row < self.content.len_lines() {
+                        let line = self.content.line(row).to_string();
                         if row == first_row {
                             let col = if start_row <= end_row { start_col } else { end_col };
                             if col <= line.len() {
@@ -463,7 +702,7 @@ impl VimEditor {
                             let end = (col + 1).min(line.len());
                             result.push_str(&line[..end]);
                         } else {
-                            result.push_str(line);
+                            result.push_str(&line);
                         }
                         if row < last_row {
                             result.push('\n');
@@ -474,8 +713,8 @@ impl VimEditor {
             result
         } else {
             let body_start = self.find_body_start().unwrap_or(0);
-            if body_start < self.content.len() {
-                self.content[body_start..].join("\n")
+            if body_start < self.content.len_lines() {
+                lines_content(&self.content, body_start..self.content.len_lines())
             } else {
                 String::new()
             }
@@ -491,50 +730,59 @@ impl VimEditor {
             let (end_row, end_col) = (self.cursor_row, self.cursor_col);
 
             if start_row == end_row {
-                if let Some(line) = self.content.get_mut(start_row) {
-                    let (s, e) = if start_col <= end_col {
-                        (start_col, end_col)
-                    } else {
-                        (end_col, start_col)
-                    };
-                    // Include the character at cursor position (+1)
-                    let end = (e + 1).min(line.len());
-                    if s < end {
-                        *line = format!("{}{}{}", &line[..s], new_text, &line[end..]);
-                    }
+                let line = self.content.line(start_row).to_string();
+                let (s, e) = if start_col <= end_col {
+                    (start_col, end_col)
+                } else {
+                    (end_col, start_col)
+                };
+                // Include the character at cursor position (+1)
+                let end = (e + 1).min(line.len());
+                if s < end {
+                    let new_line = format!("{}{}{}", &line[..s], new_text, &line[end..]);
+                    let char_start = self.content.line_to_char(start_row);
+                    let char_end = self.content.line_to_char(start_row + 1);
+                    let needs_newline = start_row + 1 < self.content.len_lines();
+                    let replacement = if needs_newline { format!("{}\n", new_line) } else { new_line };
+                    self.content.remove(char_start..char_end);
+                    self.content.insert(char_start, &replacement);
                 }
             } else {
                 let (first_row, last_row) = if start_row <= end_row { (start_row, end_row) } else { (end_row, start_row) };
 
-                if first_row < self.content.len() {
-                    if let Some(first_line) = self.content.get(first_row) {
-                        let col = if start_row <= end_row { start_col } else { end_col };
-                        let prefix = if col <= first_line.len() { &first_line[..col] } else { "" };
+                if first_row < self.content.len_lines() {
+                    let first_line = self.content.line(first_row).to_string();
+                    let col = if start_row <= end_row { start_col } else { end_col };
+                    let prefix = if col <= first_line.len() { &first_line[..col] } else { "" };
 
-                        if let Some(last_line) = self.content.get(last_row.min(self.content.len() - 1)) {
-                            let col = if start_row <= end_row { end_col } else { start_col };
-                            // Include the character at cursor position (+1)
-                            let end = (col + 1).min(last_line.len());
-                            let suffix = &last_line[end..];
+                    let last_idx = last_row.min(self.content.len_lines() - 1);
+                    let last_line = self.content.line(last_idx).to_string();
+                    let col = if start_row <= end_row { end_col } else { start_col };
+                    // Include the character at cursor position (+1)
+                    let end = (col + 1).min(last_line.len());
+                    let suffix = &last_line[end..];
 
-                            let new_line = format!("{}{}{}", prefix, new_text, suffix);
-                            self.content[first_row] = new_line;
-
-                            if last_row > first_row && last_row < self.content.len() {
-                                self.content.drain(first_row + 1..=last_row.min(self.content.len() - 1));
-                            }
-                        }
-                    }
+                    let new_line = format!("{}{}{}", prefix, new_text, suffix);
+                    let char_start = self.content.line_to_char(first_row);
+                    let char_end = self.content.line_to_char(last_idx + 1);
+                    let needs_newline = last_idx + 1 < self.content.len_lines();
+                    let replacement = if needs_newline { format!("{}\n", new_line) } else { new_line };
+                    self.content.remove(char_start..char_end);
+                    self.content.insert(char_start, &replacement);
                 }
             }
 
             self.visual_start = None;
         } else {
             let body_start = self.find_body_start().unwrap_or(0);
-            if body_start < self.content.len() {
-                self.content.truncate(body_start);
+            if body_start < self.content.len_lines() {
+                let start_char = self.content.line_to_char(body_start);
+                self.content.remove(start_char..);
                 let new_lines: Vec<String> = new_text.lines().map(|s| s.to_string()).collect();
-                self.content.extend(new_lines);
+                let new_text_joined = new_lines.join("\n");
+                if !new_text_joined.is_empty() {
+                    self.content.insert(start_char, &new_text_joined);
+                }
             }
         }
 
@@ -564,9 +812,17 @@ impl VimEditor {
 
         self.save_old_state();
         for (row, start_col, end_col) in &reverse_order {
-            if let Some(line) = self.content.get_mut(*row) {
-                *line = format!("{}{}{}", &line[..*start_col], text, &line[*end_col..]);
-            }
+            let r = *row;
+            let sc = *start_col;
+            let ec = *end_col;
+            let line = self.content.line(r).to_string();
+            let new_line = format!("{}{}{}", &line[..sc], text, &line[ec..]);
+            let char_start = self.content.line_to_char(r);
+            let char_end = self.content.line_to_char(r + 1);
+            let needs_newline = r + 1 < self.content.len_lines();
+            let replacement = if needs_newline { format!("{}\n", new_line) } else { new_line };
+            self.content.remove(char_start..char_end);
+            self.content.insert(char_start, &replacement);
         }
 
         // Recalculate final positions: for each row, accumulate delta left-to-right
@@ -625,32 +881,62 @@ impl VimEditor {
                 // Save state for undo
                 self.save_old_state();
 
-                if self.cursor_row < self.content.len() {
+                if self.cursor_row < self.content.len_lines() {
                     let lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
                     if lines.len() == 1 {
-                        if let Some(line) = self.content.get_mut(self.cursor_row) {
-                            if self.cursor_col <= line.len() {
-                                line.insert_str(self.cursor_col, &content);
-                            }
+                        let line = self.content.line(self.cursor_row).to_string();
+                        if self.cursor_col <= line.len() {
+                            let mut new_line = line;
+                            new_line.insert_str(self.cursor_col, &content);
+                            let char_start = self.content.line_to_char(self.cursor_row);
+                            let char_end = self.content.line_to_char(self.cursor_row + 1);
+                            let needs_newline = self.cursor_row + 1 < self.content.len_lines();
+                            let replacement = if needs_newline { format!("{}\n", new_line) } else { new_line };
+                            self.content.remove(char_start..char_end);
+                            self.content.insert(char_start, &replacement);
                         }
                     } else {
-                        if let Some(first_line) = self.content.get(self.cursor_row) {
-                            let (prefix, suffix) = if self.cursor_col <= first_line.len() {
-                                first_line.split_at(self.cursor_col)
-                            } else {
-                                (first_line.as_str(), "")
+                        if self.cursor_row < self.content.len_lines() {
+                            let (prefix_owned, suffix_owned) = {
+                                let first_line = self.content.line(self.cursor_row);
+                                if self.cursor_col <= first_line.len_bytes() {
+                                    let p = first_line.slice(..self.cursor_col);
+                                    let s = first_line.slice(self.cursor_col..);
+                                    (p.to_string(), s.to_string())
+                                } else {
+                                    (first_line.to_string(), String::new())
+                                }
                             };
 
-                            let mut new_lines = vec![format!("{}{}", prefix, lines.first().unwrap_or(&String::new()))];
+                            let mut new_lines = vec![format!("{}{}", prefix_owned, lines.first().unwrap_or(&String::new()))];
                             new_lines.extend(lines.iter().skip(1).cloned());
-                            new_lines.push(suffix.to_string());
+                            let mut suffix = suffix_owned;
+                            if suffix.ends_with('\n') {
+                                suffix.pop();
+                            }
+                            new_lines.push(suffix);
 
-                            self.content.splice(self.cursor_row..=self.cursor_row, new_lines);
+                            let char_start = self.content.line_to_char(self.cursor_row);
+                            let char_end = self.content.line_to_char(self.cursor_row + 1);
+                            let needs_newline = self.cursor_row + 1 < self.content.len_lines();
+                            let replacement = if needs_newline {
+                                format!("{}\n", new_lines.join("\n"))
+                            } else {
+                                new_lines.join("\n")
+                            };
+                            self.content.remove(char_start..char_end);
+                            self.content.insert(char_start, &replacement);
                         }
                     }
                 } else {
                     let lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
-                    self.content.extend(lines);
+                    let new_text = lines.join("\n");
+                    let char_end = self.content.len_chars();
+                    if char_end > 0 {
+                        self.content.insert(char_end, &format!("\n{}", new_text));
+                    } else {
+                        self.content.insert(0, &new_text);
+                    }
                 }
 
                 self.modified = true;
@@ -719,11 +1005,11 @@ impl VimEditor {
 
     /// Generate curl command from current HTTP request
     fn generate_curl_command(&self) -> String {
-        if self.content.is_empty() {
+        if self.content.len_lines() == 0 {
             return String::from("# Empty request");
         }
 
-        let first_line = &self.content[0];
+        let first_line = self.content.line(0).to_string();
         let parts: Vec<&str> = first_line.splitn(3, ' ').collect();
 
         let method = if parts.len() >= 1 { parts[0] } else { "GET" };
@@ -734,7 +1020,8 @@ impl VimEditor {
         let mut has_accept_encoding = false;
         let mut body_start = 0;
 
-        for (i, line) in self.content.iter().enumerate() {
+        for i in 0..self.content.len_lines() {
+            let line = line_content(&self.content, i);
             if i == 0 {
                 continue;
             }
@@ -755,7 +1042,7 @@ impl VimEditor {
                 } else if key.to_lowercase() == "accept-encoding" {
                     has_accept_encoding = true;
                 } else {
-                    headers.push((key, value));
+                    headers.push((key.to_string(), value.to_string()));
                 }
             }
         }
@@ -777,8 +1064,8 @@ impl VimEditor {
             cmd.push_str(&format!(" -H '{}: {}'", key, value));
         }
 
-        if body_start < self.content.len() {
-            let body: String = self.content[body_start..].join("\n");
+        if body_start < self.content.len_lines() {
+            let body: String = lines_content(&self.content, body_start..self.content.len_lines());
             if !body.is_empty() {
                 let escaped_body = body.replace('\'', "'\\''");
                 cmd.push_str(&format!(" -d '{}'", escaped_body));
@@ -792,32 +1079,304 @@ impl VimEditor {
     fn cmd_save_syntax_tree(&mut self, file_path: &str) {
         let path = if file_path.is_empty() { "syntax_tree.txt" } else { file_path };
 
-        let source = self.content.join("\r\n");
+        let source = self.content.to_string();
         let sexp = match self.http_syntax.as_ref().and_then(|s| s.tree_sexp(&source)) {
             Some(s) => s,
             None => {
                 self.action_feedback = "No syntax tree available.".to_string();
                 return;
             }
-            };
+        };
 
-        match std::fs::write(path, &sexp) {
-            Ok(_) => {
-                self.action_feedback = format!("Syntax tree saved to {}", path);
-            }
-            Err(e) => {
-                self.action_feedback = format!("Failed to save: {}", e);
-            }
+        match std::fs::write(&path, &sexp) {
+            Ok(_) => self.action_feedback = format!("Syntax tree saved to {}", path),
+            Err(e) => self.action_feedback = format!("Failed to save: {}", e),
         }
     }
 
-    /// Find the start of body content
+    /// Find the start of body content (first line after empty header separator)
     fn find_body_start(&self) -> Option<usize> {
-        for (i, line) in self.content.iter().enumerate() {
+        for i in 0..self.content.len_lines() {
+            let line = line_content(&self.content, i);
             if line.is_empty() && i > 0 {
                 return Some(i + 1);
             }
         }
         None
+    }
+}
+
+/// Fill empty positions in a codec name list by inheriting the last non-empty name.
+/// e.g. `["base64", "", "", ""]` → `["base64", "base64", "base64", "base64"]`
+fn resolve_codec_names(raw: &[&str]) -> Vec<String> {
+    let mut result = Vec::with_capacity(raw.len());
+    let mut last = String::new();
+    for name in raw {
+        if name.is_empty() {
+            if last.is_empty() {
+                result.push(String::new());
+            } else {
+                result.push(last.clone());
+            }
+        } else {
+            last = name.to_string();
+            result.push(last.clone());
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::vim_editor::VimEditor;
+
+    #[test]
+    fn test_resolve_codec_names_empty_inherits_previous() {
+        let result = resolve_codec_names(&["base64", "", "", ""]);
+        assert_eq!(result, vec!["base64", "base64", "base64", "base64"]);
+    }
+
+    #[test]
+    fn test_resolve_codec_names_no_empty() {
+        let result = resolve_codec_names(&["rot13", "base64", "hex"]);
+        assert_eq!(result, vec!["rot13", "base64", "hex"]);
+    }
+
+    #[test]
+    fn test_resolve_codec_names_mixed() {
+        let result = resolve_codec_names(&["rot13", "", "base64", ""]);
+        assert_eq!(result, vec!["rot13", "rot13", "base64", "base64"]);
+    }
+
+    #[test]
+    fn test_resolve_codec_names_first_empty() {
+        let result = resolve_codec_names(&["", "base64"]);
+        assert_eq!(result, vec!["", "base64"]);
+    }
+
+    #[test]
+    fn test_resolve_codec_names_empty_only() {
+        let result = resolve_codec_names(&["", ""]);
+        assert_eq!(result, vec!["", ""]);
+    }
+
+    #[test]
+    fn test_cmd_format_enable_disable() {
+        let mut editor = VimEditor::new();
+        assert!(!editor.fmt_enabled, "fmt_enabled should default to false");
+
+        editor.cmd_format("enable");
+        assert!(editor.fmt_enabled, "fmt_enabled should be true after :fmt enable");
+
+        editor.cmd_format("disable");
+        assert!(!editor.fmt_enabled, "fmt_enabled should be false after :fmt disable");
+}
+
+    #[test]
+    fn test_detect_format_type_html() {
+        let mut editor = VimEditor::new();
+        let content = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html></html>";
+        editor.load_content(content);
+        assert_eq!(editor.detect_format_type(), Some("html"));
+    }
+
+    #[test]
+    fn test_detect_format_type_xml() {
+        let mut editor = VimEditor::new();
+        let content = "HTTP/1.1 200 OK\r\ncontent-type: application/xml\r\n\r\n<root></root>";
+        editor.load_content(content);
+        assert_eq!(editor.detect_format_type(), Some("xml"));
+    }
+
+    #[test]
+    fn test_detect_format_type_no_content_type() {
+        let mut editor = VimEditor::new();
+        let content = "GET / HTTP/1.1\r\nHost: example.com\r\n\r\nplain text";
+        editor.load_content(content);
+        assert_eq!(editor.detect_format_type(), None);
+    }
+
+    #[test]
+    fn test_cmd_format_auto_detect_json() {
+        let mut editor = VimEditor::new();
+        let content = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"key\":\"value\"}";
+        editor.load_content(content);
+        editor.cmd_format("");
+        assert!(
+            editor.action_feedback.to_lowercase().contains("json"),
+            "auto-detect should recognize json, got: {}",
+            editor.action_feedback
+        );
+        let body = editor.get_content();
+        assert!(body.contains("\"key\""), "formatted json should contain key");
+    }
+
+    #[test]
+    fn test_cmd_format_invalid() {
+        let mut editor = VimEditor::new();
+        editor.cmd_format("bogus");
+        assert!(editor.action_feedback.contains("Usage"), "invalid format should show usage");
+    }
+
+    #[test]
+    fn test_cmd_format_auto_detect_unknown() {
+        let mut editor = VimEditor::new();
+        let content = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nhello world";
+        editor.load_content(content);
+        editor.cmd_format("");
+        assert!(
+            editor.action_feedback.contains("Could not detect"),
+            "unknown content-type should show error, got: {}",
+            editor.action_feedback
+        );
+    }
+
+    #[test]
+    fn test_format_json_indentation() {
+        let http_req = "GET /api/test HTTP/1.1\r\nHost: example.com\r\n\r\n{\"key\":\"value\",\"nested\":{\"inner\":123}}";
+        let mut editor = VimEditor::new();
+        editor.load_content(http_req);
+
+        editor.format_json();
+
+        let content = editor.get_content();
+        let lines: Vec<&str> = content.split("\r\n").collect();
+
+        let body_start = lines.iter().position(|l| l.is_empty()).map(|i| i + 1).unwrap();
+        let body_lines: Vec<&str> = lines[body_start..].to_vec();
+
+        assert!(body_lines[0] == "{", "First body line should be '{{', got {:?}", body_lines[0]);
+        assert!(body_lines[1] == "  \"key\": \"value\",", "Line 1 should be indented with 2 spaces, got {:?}", body_lines[1]);
+        assert!(body_lines[2] == "  \"nested\": {", "Line 2 should be indented with 2 spaces, got {:?}", body_lines[2]);
+        assert!(body_lines[3] == "    \"inner\": 123", "Line 3 should be indented with 4 spaces, got {:?}", body_lines[3]);
+        assert!(body_lines[4] == "  }", "Line 4 should be indented with 2 spaces, got {:?}", body_lines[4]);
+        assert!(body_lines[5] == "}", "Last body line should be '}}', got {:?}", body_lines[5]);
+    }
+
+    #[test]
+    fn test_format_xml_basic() {
+        let editor = VimEditor::new();
+        let xml = "<root><child>text</child></root>";
+        let formatted = editor.format_markup(xml, false).unwrap();
+        let lines: Vec<&str> = formatted.lines().collect();
+
+        eprintln!("lines: {:#?}", lines);
+
+        assert_eq!(lines[0], "<root>");
+        assert_eq!(lines[1], "  <child>text</child>", "<child> should be indented 1 level");
+        assert_eq!(lines[2], "</root>");
+    }
+
+    #[test]
+    fn test_format_xml_nested() {
+        let editor = VimEditor::new();
+        let xml = "<root><parent><child>text</child></parent></root>";
+        let formatted = editor.format_markup(xml, false).unwrap();
+        let lines: Vec<&str> = formatted.lines().collect();
+
+        eprintln!("lines: {:#?}", lines);
+
+        assert_eq!(lines[0], "<root>");
+        assert_eq!(lines[1], "  <parent>");
+        assert_eq!(lines[2], "    <child>text</child>");
+        assert_eq!(lines[3], "  </parent>");
+        assert_eq!(lines[4], "</root>");
+    }
+
+    #[test]
+    fn test_format_xml_self_closing() {
+        let editor = VimEditor::new();
+        let xml = "<root><item/><item/></root>";
+        let formatted = editor.format_markup(xml, false).unwrap();
+        let lines: Vec<&str> = formatted.lines().collect();
+
+        eprintln!("lines: {:#?}", lines);
+
+        assert_eq!(lines[0], "<root>");
+        assert_eq!(lines[1], "  <item/>");
+        assert_eq!(lines[2], "  <item/>");
+        assert_eq!(lines[3], "</root>");
+    }
+
+    #[test]
+    fn test_format_xml_comment_and_doctype() {
+        let editor = VimEditor::new();
+        let xml = "<root><item><!-- comment --><value/></item></root>";
+        let formatted = editor.format_markup(xml, false).unwrap();
+        let lines: Vec<&str> = formatted.lines().collect();
+
+        eprintln!("lines: {:#?}", lines);
+
+        assert_eq!(lines[0], "<root>");
+        assert_eq!(lines[1], "  <item>");
+        assert_eq!(lines[2], "    <!-- comment -->");
+        assert_eq!(lines[3], "    <value/>");
+        assert_eq!(lines[4], "  </item>");
+        assert_eq!(lines[5], "</root>");
+    }
+
+    #[test]
+    fn test_format_html_basic() {
+        let editor = VimEditor::new();
+        let html = "<html><body><p>Hello</p><br></body></html>";
+        let formatted = editor.format_markup(html, true).unwrap();
+        let lines: Vec<&str> = formatted.lines().collect();
+
+        eprintln!("lines: {:#?}", lines);
+
+        assert_eq!(lines[0], "<html>");
+        assert_eq!(lines[1], "  <body>");
+        assert_eq!(lines[2], "    <p>Hello</p>");
+        assert_eq!(lines[3], "    <br/>");
+        assert_eq!(lines[4], "  </body>");
+        assert_eq!(lines[5], "</html>");
+    }
+
+    #[test]
+    fn test_format_html_br_break_line() {
+        let editor = VimEditor::new();
+        let html = "hello<br />world";
+        let formatted = editor.format_markup(html, true).unwrap();
+        let lines: Vec<&str> = formatted.lines().collect();
+        eprintln!("input: 'hello<br />world' -> lines: {:#?}", lines);
+        assert_eq!(lines.len(), 2, "should be 2 lines, got: {:?}", lines);
+        assert_eq!(lines[0], "hello<br/>");
+        assert_eq!(lines[1], "world");
+    }
+
+    #[test]
+    fn test_format_html_multiple_br() {
+        let editor = VimEditor::new();
+        let html = "hello<br />world<br />foo";
+        let formatted = editor.format_markup(html, true).unwrap();
+        let lines: Vec<&str> = formatted.lines().collect();
+        eprintln!("input: 'hello<br />world<br />foo' -> lines: {:#?}", lines);
+        assert_eq!(lines.len(), 3, "should be 3 lines, got: {:?}", lines);
+        assert_eq!(lines[0], "hello<br/>");
+        assert_eq!(lines[1], "world<br/>");
+        assert_eq!(lines[2], "foo");
+    }
+
+    #[test]
+    fn test_format_html_br_in_div() {
+        let editor = VimEditor::new();
+        let html = "<div>hello<br />world</div>";
+        let formatted = editor.format_markup(html, true).unwrap();
+        let lines: Vec<&str> = formatted.lines().collect();
+        eprintln!("input: '<div>hello<br />world</div>' -> lines: {:#?}", lines);
+        assert_eq!(lines[0], "<div>hello<br/>");
+        assert_eq!(lines[1], "world</div>");
+    }
+
+    #[test]
+    fn test_format_html_br_leading_space() {
+        let editor = VimEditor::new();
+        let html = "EMP ID:1 <br />\n EMP NAME : ramses";
+        let formatted = editor.format_markup(html, true).unwrap();
+        eprintln!("input with leading space -> lines: {:#?}", formatted.lines().collect::<Vec<_>>());
+        for line in formatted.lines() {
+            eprintln!("  line: {:?}", line);
+        }
     }
 }

@@ -27,7 +27,9 @@ pub mod line_utils;
 // 导入必要的类型和模块
 use crate::features::vim_editor::changes::changeset::{self, Transaction};
 use crate::features::vim_editor::syntax::syntax_http::HttpSyntax;
+use crate::features::vim_editor::line_utils::line_content;
 use std::sync::{Mutex, OnceLock};
+use ropey::Rope;
 use tracing;
 
 /// 跨 VimEditor 实例共享的全局剪贴板
@@ -38,8 +40,8 @@ pub(crate) fn global_clipboard() -> &'static Mutex<String> {
 
 /// Vim 编辑器
 pub struct VimEditor {
-    /// 内容（按行分割）
-    content: Vec<String>,
+    /// 内容（Rope 存储，支持字节偏移高效编辑和 tree-sitter 解析）
+    content: Rope,
     /// 光标行
     cursor_row: usize,
     /// 光标列
@@ -65,7 +67,7 @@ pub struct VimEditor {
     /// 当前修订索引
     current_revision: usize,
     /// 编辑开始前的旧状态快照（用于构建 diff）
-    old_state: Option<(Vec<String>, usize, usize, Option<(usize, usize)>, Vec<(usize, usize, usize)>, Option<usize>)>,
+    old_state: Option<(Rope, usize, usize, Option<(usize, usize)>, Vec<(usize, usize, usize)>, Option<usize>)>,
     /// 修改标记
     modified: bool,
     /// text object 前缀（i 或 a）
@@ -94,12 +96,14 @@ pub struct VimEditor {
     http_syntax: Option<HttpSyntax>,
     /// 补全状态
     completion: Option<completion::CompletionState>,
+    /// 自动格式化开关（:fmt enable/disable）
+    pub fmt_enabled: bool,
 }
 
 impl VimEditor {
     pub fn new() -> Self {
         Self {
-            content: Vec::new(),
+            content: Rope::new(),
             cursor_row: 0,
             cursor_col: 0,
             mode: VimMode::Normal,
@@ -127,6 +131,7 @@ impl VimEditor {
             jump_label_mode: jump_label::JumpLabelMode::Inactive,
             http_syntax: None,
             completion: None,
+            fmt_enabled: false,
         }
     }
 
@@ -137,9 +142,13 @@ impl VimEditor {
     }
 
     pub fn load_content(&mut self, content: &str) {
-        self.content = content.lines().map(|s| s.to_string()).collect();
-        if self.content.is_empty() {
-            self.content.push(String::new());
+        let mut normalized = content.replace("\r\n", "\n");
+        if normalized.ends_with('\n') {
+            normalized.pop();
+        }
+        self.content = Rope::from_str(&normalized);
+        if self.content.len_lines() == 0 {
+            self.content = Rope::from_str("\n");
         }
         self.cursor_row = 0;
         self.cursor_col = 0;
@@ -155,50 +164,49 @@ impl VimEditor {
 
         // HTTP 规范：使用 \r\n 换行符（RFC 7230）
         // 确保语法解析和渲染使用相同的换行符
-        let normalized_content = self.content.join("\r\n");
+        let normalized_content = self.get_content();
         self.http_syntax = HttpSyntax::new(&normalized_content).ok();
     }
 
     fn insert_char(&mut self, c: char) {
-        let line = &mut self.content[self.cursor_row];
-        let mut chars: Vec<char> = line.chars().collect();
-        chars.insert(self.cursor_col, c);
-        self.content[self.cursor_row] = chars.into_iter().collect();
+        let pre = self.get_content();
+        let char_idx = self.content.line_to_char(self.cursor_row) + self.cursor_col;
+        self.content.insert(char_idx, &c.to_string());
         self.move_right();
+        self.update_http_syntax(&pre);
     }
 
     fn insert_newline(&mut self) {
-        let line = &self.content[self.cursor_row];
-        let before: String = line.chars().take(self.cursor_col).collect();
-        let after: String = line.chars().skip(self.cursor_col).collect();
-
-        self.content[self.cursor_row] = before;
-        self.content.insert(self.cursor_row + 1, after);
+        let pre = self.get_content();
+        let char_idx = self.content.line_to_char(self.cursor_row) + self.cursor_col;
+        self.content.insert(char_idx, "\n");
         self.cursor_row += 1;
         self.cursor_col = 0;
+        self.update_http_syntax(&pre);
     }
 
     fn backspace(&mut self) {
+        let pre = self.get_content();
         if self.cursor_col > 0 {
-            let line = &mut self.content[self.cursor_row];
-            let mut chars: Vec<char> = line.chars().collect();
-            chars.remove(self.cursor_col - 1);
-            self.content[self.cursor_row] = chars.into_iter().collect();
+            let char_idx = self.content.line_to_char(self.cursor_row) + self.cursor_col - 1;
+            self.content.remove(char_idx..char_idx + 1);
             self.move_left();
-        } else if self.cursor_row > 0 && self.content[self.cursor_row].is_empty() {
-            self.content.remove(self.cursor_row);
+        } else if self.cursor_row > 0 && self.get_line_len(self.cursor_row) == 0 {
+            let line_start = self.content.line_to_char(self.cursor_row);
+            self.content.remove(line_start - 1..line_start);
             self.cursor_row -= 1;
             self.cursor_col = self.get_line_len(self.cursor_row);
         }
+        self.update_http_syntax(&pre);
     }
 
     fn delete_forward(&mut self) {
-        let line = &mut self.content[self.cursor_row];
-        let mut chars: Vec<char> = line.chars().collect();
-        if self.cursor_col < chars.len() {
-            chars.remove(self.cursor_col);
-            self.content[self.cursor_row] = chars.into_iter().collect();
+        let pre = self.get_content();
+        if self.cursor_col < self.get_line_len(self.cursor_row) {
+            let char_idx = self.content.line_to_char(self.cursor_row) + self.cursor_col;
+            self.content.remove(char_idx..char_idx + 1);
         }
+        self.update_http_syntax(&pre);
     }
 
     fn insert_tab(&mut self) {
@@ -206,39 +214,43 @@ impl VimEditor {
     }
 
     fn insert_str(&mut self, s: &str) {
-        for c in s.chars() {
-            self.insert_char(c);
-        }
+        let pre = self.get_content();
+        let char_idx = self.content.line_to_char(self.cursor_row) + self.cursor_col;
+        self.content.insert(char_idx, s);
+        self.cursor_col += s.chars().count();
+        self.update_http_syntax(&pre);
     }
 
     fn delete_char(&mut self) {
-        let line = &mut self.content[self.cursor_row];
-        let mut chars: Vec<char> = line.chars().collect();
-        if self.cursor_col < chars.len() {
-            chars.remove(self.cursor_col);
-            self.content[self.cursor_row] = chars.into_iter().collect();
-        } else if self.cursor_row + 1 < self.content.len() {
-            let next = self.content[self.cursor_row + 1].clone();
-            self.content[self.cursor_row].push_str(&next);
-            self.content.remove(self.cursor_row + 1);
+        if self.cursor_col < self.get_line_len(self.cursor_row) {
+            let char_idx = self.content.line_to_char(self.cursor_row) + self.cursor_col;
+            self.content.remove(char_idx..char_idx + 1);
+        } else if self.cursor_row + 1 < self.content.len_lines() {
+            let line_start = self.content.line_to_char(self.cursor_row);
+            let line_len = self.get_line_len(self.cursor_row);
+            self.content.remove(line_start + line_len..line_start + line_len + 1);
         }
     }
 
     #[allow(dead_code)]
     fn delete_line(&mut self) {
-        self.content.remove(self.cursor_row);
-        if self.content.is_empty() {
-            self.content.push(String::new());
+        let line_start = self.content.line_to_char(self.cursor_row);
+        let line_len = self.get_line_len(self.cursor_row);
+        self.content.remove(line_start..line_start + line_len + 1);
+        if self.content.len_lines() == 0 {
+            self.content = Rope::from_str("\n");
         }
-        if self.cursor_row >= self.content.len() {
-            self.cursor_row = self.content.len().saturating_sub(1);
+        if self.cursor_row >= self.content.len_lines() {
+            self.cursor_row = self.content.len_lines().saturating_sub(1);
         }
         self.cursor_col = 0;
     }
 
     #[allow(dead_code)]
     fn change_line(&mut self) {
-        self.content[self.cursor_row] = String::new();
+        let line_start = self.content.line_to_char(self.cursor_row);
+        let line_len = self.get_line_len(self.cursor_row);
+        self.content.remove(line_start..line_start + line_len);
         self.cursor_col = 0;
         self.set_insert_mode();
     }
@@ -250,7 +262,9 @@ impl VimEditor {
 
     #[allow(dead_code)]
     fn substitute_line(&mut self) {
-        self.content[self.cursor_row] = String::new();
+        let line_start = self.content.line_to_char(self.cursor_row);
+        let line_len = self.get_line_len(self.cursor_row);
+        self.content.remove(line_start..line_start + line_len);
         self.cursor_col = 0;
         self.set_insert_mode();
     }
@@ -281,6 +295,24 @@ impl VimEditor {
     }
 
     /// 直接插入粘贴的文本（终端 paste 事件用，不走状态机逐字模拟）
+    /// Insert text segments at a position, first segment merges into current line,
+    /// remaining segments become new lines (Vec<String>-compatible paste behavior).
+    fn insert_segments_at(&mut self, row: usize, col: usize, segments: &[&str]) {
+        if segments.is_empty() || (segments.len() == 1 && segments[0].is_empty()) {
+            return;
+        }
+        let char_idx = self.content.line_to_char(row) + col;
+        if !segments[0].is_empty() {
+            self.content.insert(char_idx, segments[0]);
+        }
+        let mut current_row = row;
+        for i in 1..segments.len() {
+            let line_end = self.content.line_to_char(current_row) + self.get_line_len(current_row);
+            self.content.insert(line_end, &format!("\n{}", segments[i]));
+            current_row += 1;
+        }
+    }
+
     pub fn paste_text(&mut self, text: &str) {
         if text.is_empty() {
             return;
@@ -290,24 +322,13 @@ impl VimEditor {
             self.save_old_state();
         }
         let segments: Vec<&str> = text.split('\n').collect();
-        let first = segments[0];
-        {
-            let line = &mut self.content[self.cursor_row];
-            let mut chars: Vec<char> = line.chars().collect();
-            for (i, c) in first.chars().enumerate() {
-                chars.insert(self.cursor_col + i, c);
-            }
-            *line = chars.into_iter().collect();
-        }
         let total = segments.len();
-        for (i, seg) in segments[1..].iter().enumerate() {
-            self.content.insert(self.cursor_row + 1 + i, seg.to_string());
-        }
+        self.insert_segments_at(self.cursor_row, self.cursor_col, &segments);
         if total > 1 {
             self.cursor_row += total - 1;
             self.cursor_col = segments[total - 1].chars().count();
         } else {
-            self.cursor_col += first.chars().count();
+            self.cursor_col += segments[0].chars().count();
         }
         if !in_insert {
             self.commit_revision();
@@ -342,39 +363,15 @@ impl VimEditor {
             return;
         };
 
-        // Perform the replacement
-        if start_row == end_row {
-            // Single line replacement
-            if let Some(line) = self.content.get_mut(start_row) {
-                // Calculate actual range to replace
-                // end_col is cursor position, we need to include the character at cursor
-                let end = (end_col + 1).min(line.len());
-                let _range = start_col..end;
-
-                // Replace the selected portion with new text
-                let before = &line[..start_col.min(line.len())];
-                let after = &line[end.min(line.len())..];
-                *line = format!("{}{}{}", before, new_text, after);
-            }
-        } else {
-            // Multi-line replacement
-            if let Some(first_line) = self.content.get(start_row) {
-                let prefix = &first_line[..start_col.min(first_line.len())];
-
-                if let Some(last_line) = self.content.get(end_row.min(self.content.len() - 1)) {
-                    let end = (end_col + 1).min(last_line.len());
-                    let suffix = &last_line[end..];
-
-                    let new_line = format!("{}{}{}", prefix, new_text, suffix);
-                    self.content[start_row] = new_line;
-
-                    // Remove lines between
-                    if end_row > start_row && end_row < self.content.len() {
-                        self.content.drain(start_row + 1..=end_row.min(self.content.len() - 1));
-                    }
-                }
-            }
-        }
+        // Perform the replacement on the Rope (char-index based)
+        let start_char = self.content.line_to_char(start_row) + start_col;
+        let end_char = {
+            let line_len = self.get_line_len(end_row);
+            let end = (end_col + 1).min(line_len);
+            self.content.line_to_char(end_row) + end
+        };
+        self.content.remove(start_char..end_char);
+        self.content.insert(start_char, new_text);
 
         // Calculate new cursor position and selection
         let new_text_chars: Vec<char> = new_text.chars().collect();
@@ -450,20 +447,9 @@ impl VimEditor {
             }
 
             let first = segments[0];
-            {
-                let line = &mut self.content[paste_row];
-                let mut chars: Vec<char> = line.chars().collect();
-                for (i, c) in first.chars().enumerate() {
-                    chars.insert(paste_col + i, c);
-                }
-                self.content[paste_row] = chars.into_iter().collect();
-            }
+            self.insert_segments_at(paste_row, paste_col, &segments);
 
             let total_lines = segments.len();
-            for (i, seg) in segments[1..].iter().enumerate() {
-                self.content.insert(paste_row + 1 + i, seg.to_string());
-            }
-
             let last_line_len = segments.last().map(|s| s.chars().count()).unwrap_or(0);
             let last_row = paste_row + total_lines - 1;
             self.visual_start = Some((paste_row, paste_col));
@@ -478,7 +464,8 @@ impl VimEditor {
     }
 
     fn open_line_below(&mut self) {
-        self.content.insert(self.cursor_row + 1, String::new());
+        let char_idx = self.content.line_to_char(self.cursor_row) + self.get_line_len(self.cursor_row);
+        self.content.insert(char_idx, "\n");
         self.cursor_row += 1;
         self.cursor_col = 0;
         self.set_insert_mode();
@@ -486,7 +473,8 @@ impl VimEditor {
     }
 
     fn open_line_above(&mut self) {
-        self.content.insert(self.cursor_row, String::new());
+        let char_idx = self.content.line_to_char(self.cursor_row);
+        self.content.insert(char_idx, "\n");
         self.cursor_col = 0;
         self.set_insert_mode();
         self.visual_start = None;
@@ -498,36 +486,17 @@ impl VimEditor {
             let (min_row, max_row) = (start_row.min(end_row), start_row.max(end_row));
             let (min_col, max_col) = (start_col.min(end_col), start_col.max(end_col));
 
-            if min_row == max_row {
-                let line = &mut self.content[min_row];
-                let chars: Vec<char> = line.chars().collect();
-                let end = (max_col + 1).min(chars.len());
-                let mut new_chars: Vec<char> = chars[..min_col].to_vec();
-                if end < chars.len() {
-                    new_chars.extend(chars[end..].iter());
-                }
-                self.content[min_row] = new_chars.into_iter().collect();
-            } else {
-                let mut new_content = Vec::new();
-                for row in 0..min_row {
-                    new_content.push(self.content[row].clone());
-                }
-                if min_row < max_row {
-                    let first_line = format!("{}{}",
-                        self.content[min_row].chars().take(min_col).collect::<String>(),
-                        self.content[max_row].chars().skip(max_col + 1).collect::<String>()
-                    );
-                    new_content.push(first_line);
-                }
-                for row in (max_row + 1)..self.content.len() {
-                    new_content.push(self.content[row].clone());
-                }
-                if new_content.is_empty() {
-                    new_content.push(String::new());
-                }
-                self.content = new_content;
+            let start_char = self.content.line_to_char(min_row) + min_col;
+            let end_char = {
+                let line_len = self.get_line_len(max_row);
+                let end = (max_col + 1).min(line_len);
+                self.content.line_to_char(max_row) + end
+            };
+            self.content.remove(start_char..end_char);
+            if self.content.len_lines() == 0 {
+                self.content = Rope::from_str("\n");
             }
-            self.cursor_row = min_row.min(self.content.len().saturating_sub(1));
+            self.cursor_row = min_row.min(self.content.len_lines().saturating_sub(1));
             self.cursor_col = min_col.min(self.get_line_len(self.cursor_row));
         }
     }
@@ -566,16 +535,23 @@ impl VimEditor {
 
             let mut result = String::new();
             if min_row == max_row {
-                let line = &self.content[min_row];
-                let chars: Vec<char> = line.chars().collect();
-                let end = (max_col + 1).min(chars.len());
+                let line = self.content.line(min_row);
+                let len = line.len_chars();
+                // exclude trailing \n if present
+                let strip_trailing_newline = len > 0 && line.char(len - 1) == '\n';
+                let content_len = if strip_trailing_newline { len - 1 } else { len };
+                let end = (max_col + 1).min(content_len);
                 if min_col < end {
+                    let chars: Vec<char> = line.chars().take(content_len).collect();
                     result.push_str(&chars[min_col..end].iter().collect::<String>());
                 }
             } else {
                 for row in min_row..=max_row {
-                    let line = &self.content[row];
-                    let chars: Vec<char> = line.chars().collect();
+                    let line = self.content.line(row);
+                    let len = line.len_chars();
+                    let strip_trailing_newline = len > 0 && line.char(len - 1) == '\n';
+                    let content_len = if strip_trailing_newline { len - 1 } else { len };
+                    let chars: Vec<char> = line.chars().take(content_len).collect();
                     if row == min_row {
                         if min_col < chars.len() {
                             result.push_str(&chars[min_col..].iter().collect::<String>());
@@ -584,7 +560,7 @@ impl VimEditor {
                         let end = (max_col + 1).min(chars.len());
                         result.push_str(&chars[..end].iter().collect::<String>());
                     } else {
-                        result.push_str(line);
+                        result.push_str(&chars.iter().collect::<String>());
                     }
                     if row < max_row {
                         result.push('\n');
@@ -628,8 +604,8 @@ impl VimEditor {
             }
         };
 
-        let old_str = old_content.join("\n");
-        let new_str = self.content.join("\n");
+        let old_str = old_content.to_string();
+        let new_str = self.content.to_string();
 
         if old_str == new_str {
             tracing::debug!("commit_revision: no changes, skipping");
@@ -680,7 +656,7 @@ impl VimEditor {
         }
 
         if self.http_syntax.is_some() {
-            let old_str = old_content.join("\n");
+            let old_str = old_content.to_string();
             self.update_http_syntax(&old_str);
         }
     }
@@ -738,8 +714,15 @@ impl VimEditor {
     }
 
     pub fn get_line_len(&self, row: usize) -> usize {
-        if row < self.content.len() {
-            self.content[row].chars().count()
+        if row < self.content.len_lines() {
+            let line = self.content.line(row);
+            let len = line.len_chars();
+            // Rope::line() includes trailing \n, subtract it
+            if len > 0 && line.char(len - 1) == '\n' {
+                len - 1
+            } else {
+                len
+            }
         } else {
             0
         }
@@ -754,6 +737,11 @@ impl VimEditor {
 
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Auto-format body based on Content-Type detection
+    pub fn auto_format_body(&mut self) {
+        self.cmd_format("");
     }
 
     fn set_insert_mode(&mut self) {
@@ -780,13 +768,15 @@ impl VimEditor {
         self.mode
     }
 
-    pub fn content_lines(&self) -> &[String] { &self.content }
+    pub fn content_lines(&self) -> Vec<String> {
+        (0..self.content.len_lines()).map(|i| line_content(&self.content, i)).collect()
+    }
     pub fn cursor_row(&self) -> usize { self.cursor_row }
     pub fn cursor_col(&self) -> usize { self.cursor_col }
 
     // Setter methods for testing
     pub fn set_cursor_position(&mut self, row: usize, col: usize) {
-        self.cursor_row = row.min(self.content.len().saturating_sub(1));
+        self.cursor_row = row.min(self.content.len_lines().saturating_sub(1));
         self.cursor_col = col.min(self.get_line_len(self.cursor_row));
     }
 
@@ -816,7 +806,12 @@ impl VimEditor {
     }
 
     pub fn get_content(&self) -> String {
-        self.content.join("\r\n")
+        let text = self.content.to_string();
+        if text.contains("\r\n") {
+            text
+        } else {
+            text.replace("\n", "\r\n")
+        }
     }
 
     pub fn is_modified(&self) -> bool {
@@ -839,7 +834,7 @@ impl VimEditor {
         if display_width == 0 {
             return false;
         }
-        if row >= self.content.len() {
+        if row >= self.content.len_lines() {
             return false;
         }
         let line_len = self.get_line_len(row);
@@ -848,7 +843,7 @@ impl VimEditor {
 
     /// 计算指定真实行占用的视觉行数
     pub fn visual_line_count_for_row(&self, row: usize) -> usize {
-        if row >= self.content.len() {
+        if row >= self.content.len_lines() {
             return 1;
         }
         let display_width = self.content_display_width();
@@ -866,7 +861,7 @@ impl VimEditor {
     /// 计算从第0行到指定行（不含）的总视觉行数
     fn total_visual_lines_before(&self, row: usize) -> usize {
         let mut total = 0;
-        for i in 0..row.min(self.content.len()) {
+        for i in 0..row.min(self.content.len_lines()) {
             total += self.visual_line_count_for_row(i);
         }
         total
@@ -874,7 +869,7 @@ impl VimEditor {
 
     /// 计算整个内容的总视觉行数
     pub fn total_visual_line_count(&self) -> usize {
-        self.total_visual_lines_before(self.content.len())
+        self.total_visual_lines_before(self.content.len_lines())
     }
 
     /// 将视觉行索引转换为真实行索引
@@ -882,7 +877,7 @@ impl VimEditor {
     /// visual_offset_in_row 表示是该真实行的第几个视觉行（0-based）
     pub fn visual_to_real_row(&self, visual_row: usize) -> (usize, usize) {
         let mut remaining_visual = visual_row;
-        for real_row in 0..self.content.len() {
+        for real_row in 0..self.content.len_lines() {
             let visual_count = self.visual_line_count_for_row(real_row);
             if remaining_visual < visual_count {
                 return (real_row, remaining_visual);
@@ -890,7 +885,7 @@ impl VimEditor {
             remaining_visual -= visual_count;
         }
         // 超出范围，返回最后一行
-        let last_row = self.content.len().saturating_sub(1);
+        let last_row = self.content.len_lines().saturating_sub(1);
         let visual_offset = self.visual_line_count_for_row(last_row).saturating_sub(1);
         (last_row, visual_offset)
     }
@@ -934,13 +929,12 @@ impl VimEditor {
             return;
         }
 
-        let line = self.content.get(self.cursor_row);
-        if line.is_none() {
+        let line = if self.cursor_row < self.content.len_lines() {
+            self.content.line(self.cursor_row).to_string()
+        } else {
             self.completion = None;
             return;
-        }
-
-        let line = line.unwrap();
+        };
         let _line_before_cursor: String = line.chars()
             .take(self.cursor_col)
             .collect();
@@ -953,7 +947,8 @@ impl VimEditor {
             // 检查是否已经到 body 部分（空行标志 headers 结束）
             let mut found_empty = false;
             for i in 1..self.cursor_row {
-                let line_trimmed = self.content[i].trim();
+                let line_text = self.content.line(i).to_string();
+                let line_trimmed = line_text.trim();
                 if line_trimmed.is_empty() {
                     found_empty = true;
                     break;
@@ -1064,20 +1059,17 @@ impl VimEditor {
                 // 保存状态用于撤销
                 self.save_old_state();
 
-                // 获取当前行
-                if let Some(line) = self.content.get_mut(cursor_row) {
-                    // 计算需要替换的前缀长度
-                    let prefix_end = cursor_col.saturating_sub(prefix_len);
-                    let before: String = line.chars().take(prefix_end).collect();
-                    let after: String = line.chars().skip(cursor_col).collect();
+                // 执行替换（Rope 字符索引）
+                let prefix_end = cursor_col.saturating_sub(prefix_len);
+                let line_start = self.content.line_to_char(cursor_row);
+                let before_end = line_start + prefix_end;
+                let after_start = line_start + cursor_col;
+                self.content.remove(before_end..after_start);
+                self.content.insert(before_end, &insert_text);
 
-                    // 构建新行
-                    *line = format!("{}{}{}", before, insert_text, after);
-
-                    // 更新光标位置
-                    let inserted_chars: Vec<char> = insert_text.chars().collect();
-                    self.cursor_col = prefix_end + inserted_chars.len();
-                }
+                // 更新光标位置
+                let inserted_chars: Vec<char> = insert_text.chars().collect();
+                self.cursor_col = prefix_end + inserted_chars.len();
 
                 // 关闭补全
                 self.completion = None;

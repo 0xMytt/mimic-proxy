@@ -60,6 +60,18 @@ impl LogsView {
 impl View for LogsView {
     fn render(&self, f: &mut Frame, area: Rect) {
         let entries = self.log_store.entries();
+
+        if entries.is_empty() {
+            crate::shared::empty_state::render_empty_view(
+                f, area, " Logs ", THEME.border,
+                "No log entries",
+                &[
+                    ("Space+?", " to show help"),
+                ],
+            );
+            return;
+        }
+
         let log_text: Vec<Line> = entries.iter()
             .skip(self.scroll_offset)
             .map(|entry| {
@@ -105,5 +117,14 @@ impl View for LogsView {
 
     fn name(&self) -> &str {
         "Logs"
+    }
+
+    fn help_entries(&self) -> Vec<(String, String)> {
+        vec![
+            ("j/↓".into(),  "Scroll down".into()),
+            ("k/↑".into(),  "Scroll up".into()),
+            ("Home".into(), "Scroll to top".into()),
+            ("End".into(),  "Scroll to bottom".into()),
+        ]
     }
 }

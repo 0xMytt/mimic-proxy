@@ -1,6 +1,8 @@
 /// HTML/XML 标签相关的工具函数
 /// 提供标签判断、查找、分类等基础功能，供多个模块共享使用
 
+use ropey::Rope;
+use crate::features::vim_editor::line_utils::line_content;
 use std::collections::HashMap;
 
 /// 标签类型
@@ -36,12 +38,12 @@ pub fn is_tag_special_char(c: char) -> bool {
 
 /// 判断指定位置是否在标签上
 /// 返回标签的起始位置 (row, col)，如果不在标签上返回 None
-pub fn is_tag_at_position(content: &[String], row: usize, col: usize) -> Option<(usize, usize)> {
-    if row >= content.len() {
+pub fn is_tag_at_position(content: &Rope, row: usize, col: usize) -> Option<(usize, usize)> {
+    if row >= content.len_lines() {
         return None;
     }
 
-    let line = &content[row];
+    let line = content.line(row);
     let chars: Vec<char> = line.chars().collect();
 
     if col >= chars.len() {
@@ -73,8 +75,8 @@ pub fn is_tag_at_position(content: &[String], row: usize, col: usize) -> Option<
     }
 
     // 可能跨行标签
-    if end_pos >= chars.len() && row + 1 < content.len() {
-        let next_line = &content[row + 1];
+    if end_pos >= chars.len() && row + 1 < content.len_lines() {
+        let next_line = content.line(row + 1);
         let next_chars: Vec<char> = next_line.chars().collect();
         let mut next_pos = 0;
         while next_pos < next_chars.len() {
@@ -90,10 +92,10 @@ pub fn is_tag_at_position(content: &[String], row: usize, col: usize) -> Option<
 
 /// 判断指定位置是否是有效的标签
 /// 至少有完整的开始标签或自闭合标签
-pub fn is_valid_tag_at_position(content: &[String], row: usize, col: usize) -> bool {
+pub fn is_valid_tag_at_position(content: &Rope, row: usize, col: usize) -> bool {
     if let Some((start_row, start_col)) = is_tag_at_position(content, row, col) {
         // 提取标签名
-        let line = &content[start_row];
+        let line = content.line(start_row);
         let chars: Vec<char> = line.chars().collect();
 
         if start_col + 1 >= chars.len() {
@@ -123,9 +125,9 @@ pub fn is_valid_tag_at_position(content: &[String], row: usize, col: usize) -> b
 
 /// 查找下一个标签的起始位置
 /// 返回 (row, col) 或 None
-pub fn find_next_tag_start(content: &[String], start_row: usize, start_col: usize, end_row: usize) -> Option<(usize, usize)> {
-    for row in start_row..=end_row.min(content.len().saturating_sub(1)) {
-        let line = &content[row];
+pub fn find_next_tag_start(content: &Rope, start_row: usize, start_col: usize, end_row: usize) -> Option<(usize, usize)> {
+    for row in start_row..=end_row.min(content.len_lines().saturating_sub(1)) {
+        let line = content.line(row);
         let chars: Vec<char> = line.chars().collect();
         let start_col = if row == start_row { start_col } else { 0 };
 
@@ -148,14 +150,14 @@ pub fn find_next_tag_start(content: &[String], start_row: usize, start_col: usiz
 
 /// 查找上一个标签的起始位置
 /// 返回 (row, col) 或 None
-pub fn find_prev_tag_start(content: &[String], start_row: usize, start_col: usize, end_row: usize) -> Option<(usize, usize)> {
+pub fn find_prev_tag_start(content: &Rope, start_row: usize, start_col: usize, end_row: usize) -> Option<(usize, usize)> {
     // 从 start_row-1 开始，倒序遍历
     for row in (end_row..=start_row).rev() {
-        if row >= content.len() {
+        if row >= content.len_lines() {
             continue;
         }
 
-        let line = &content[row];
+        let line = content.line(row);
         let chars: Vec<char> = line.chars().collect();
         if chars.is_empty() {
             continue;
@@ -183,7 +185,7 @@ pub fn find_prev_tag_start(content: &[String], start_row: usize, start_col: usiz
 /// 查找匹配的标签
 /// 从开始标签找结束标签，或从结束标签找开始标签
 /// 返回匹配标签的起始位置 (row, col)，如果没有找到返回 None
-pub fn find_matching_tag(content: &[String], row: usize, col: usize) -> Option<(usize, usize)> {
+pub fn find_matching_tag(content: &Rope, row: usize, col: usize) -> Option<(usize, usize)> {
     use crate::features::vim_editor::changes::range::{pos_to_offset, offset_to_pos};
 
     // 提取当前标签信息
@@ -194,7 +196,7 @@ pub fn find_matching_tag(content: &[String], row: usize, col: usize) -> Option<(
         TagType::StartTag | TagType::SelfClosingTag => {
             // 查找对应的结束标签 </tagname>
             let end_tag = format!("</{}>", tag_name);
-            let content_str = content.join("\n");
+            let content_str = rope_to_string(content);
 
             // 计算当前标签结束位置
             let current_end_offset = pos_to_offset(content, tag_info.end_row, tag_info.end_col);
@@ -213,7 +215,7 @@ pub fn find_matching_tag(content: &[String], row: usize, col: usize) -> Option<(
         TagType::EndTag => {
             // 查找对应的开始标签 <tagname>
             let start_tag_pattern = format!("<{}>", tag_name);
-            let content_str = content.join("\n");
+            let content_str = rope_to_string(content);
 
             // 计算当前标签开始位置
             let current_start_offset = pos_to_offset(content, row, col);
@@ -232,8 +234,20 @@ pub fn find_matching_tag(content: &[String], row: usize, col: usize) -> Option<(
     }
 }
 
+/// Convert Rope to String with \n line endings
+fn rope_to_string(content: &Rope) -> String {
+    let mut result = String::new();
+    for i in 0..content.len_lines() {
+        if i > 0 {
+            result.push('\n');
+        }
+        result.push_str(&line_content(content, i));
+    }
+    result
+}
+
 /// 获取指定位置的标签名
-pub fn get_tag_name_at_position(content: &[String], row: usize, col: usize) -> Option<String> {
+pub fn get_tag_name_at_position(content: &Rope, row: usize, col: usize) -> Option<String> {
     if let Some((start_row, start_col)) = is_tag_at_position(content, row, col) {
         extract_tag_name_at(content, start_row, start_col)
     } else {
@@ -242,8 +256,8 @@ pub fn get_tag_name_at_position(content: &[String], row: usize, col: usize) -> O
 }
 
 /// 在指定位置提取标签名
-fn extract_tag_name_at(content: &[String], row: usize, col: usize) -> Option<String> {
-    let line = &content[row];
+fn extract_tag_name_at(content: &Rope, row: usize, col: usize) -> Option<String> {
+    let line = content.line(row);
     let chars: Vec<char> = line.chars().collect();
 
     if col + 1 >= chars.len() {
@@ -272,15 +286,15 @@ fn extract_tag_name_at(content: &[String], row: usize, col: usize) -> Option<Str
 }
 
 /// 获取指定位置的完整标签信息
-pub fn get_tag_at_position(content: &[String], row: usize, col: usize) -> Option<TagInfo> {
+pub fn get_tag_at_position(content: &Rope, row: usize, col: usize) -> Option<TagInfo> {
     is_tag_at_position(content, row, col).and_then(|(start_row, start_col)| {
         extract_full_tag_info(content, start_row, start_col)
     })
 }
 
 /// 提取完整的标签信息
-fn extract_full_tag_info(content: &[String], row: usize, col: usize) -> Option<TagInfo> {
-    let line = &content[row];
+fn extract_full_tag_info(content: &Rope, row: usize, col: usize) -> Option<TagInfo> {
+    let line = content.line(row);
     let chars: Vec<char> = line.chars().collect();
 
     if col >= chars.len() || chars[col] != '<' {
@@ -319,8 +333,8 @@ fn extract_full_tag_info(content: &[String], row: usize, col: usize) -> Option<T
     let mut end_row = row;
 
     // 查找标签结束位置 '>'
-    while end_row < content.len() {
-        let line = &content[end_row];
+    while end_row < content.len_lines() {
+        let line = content.line(end_row);
         let line_chars: Vec<char> = line.chars().collect();
 
         while end_col < line_chars.len() {
@@ -333,13 +347,11 @@ fn extract_full_tag_info(content: &[String], row: usize, col: usize) -> Option<T
                         start_row: row,
                         start_col,
                         end_row,
-                        end_col, // 当前的位置，不包含 '>'
+                        end_col,
                         attributes,
                     });
                 }
 
-                // 普通标签，end_col 指向 '>'，需要加 1
-                // TagInfo 中的 end_col 应该包含 '>'
                 let tag_end_col = end_col + 1;
 
                 return Some(TagInfo {
@@ -353,8 +365,6 @@ fn extract_full_tag_info(content: &[String], row: usize, col: usize) -> Option<T
                 });
             }
 
-            // 简单的属性解析（可以后续增强）
-            // 这里跳过详细解析，只找到结束位置
             end_col += 1;
         }
 
@@ -362,15 +372,13 @@ fn extract_full_tag_info(content: &[String], row: usize, col: usize) -> Option<T
         end_col = 0;
     }
 
-    // 没有找到结束位置
     None
 }
 
 /// 找到标签的结束位置（不包含，即标签后第一个非标签字符的列号）
-pub fn find_tag_end(content: &[String], row: usize, col: usize) -> usize {
+pub fn find_tag_end(content: &Rope, row: usize, col: usize) -> usize {
     if let Some(tag_info) = get_tag_at_position(content, row, col) {
-        // 返回标签结束后的位置
-        if tag_info.end_col + 1 <= content[tag_info.end_row].chars().count() {
+        if tag_info.end_col + 1 <= content.line(tag_info.end_row).len_chars() {
             tag_info.end_col + 1
         } else {
             tag_info.end_col
@@ -381,17 +389,14 @@ pub fn find_tag_end(content: &[String], row: usize, col: usize) -> usize {
 }
 
 /// 获取标签内容范围（不包含标签本身）
-pub fn get_tag_content_range(content: &[String], row: usize, col: usize) -> Option<(usize, usize, usize, usize)> {
+pub fn get_tag_content_range(content: &Rope, row: usize, col: usize) -> Option<(usize, usize, usize, usize)> {
     if let Some(tag_info) = get_tag_at_position(content, row, col) {
         match tag_info.tag_type {
             TagType::SelfClosingTag => {
-                // 自闭合标签没有内容
                 None
             }
             TagType::StartTag => {
-                // 查找对应的结束标签
                 if let Some((end_row, end_col)) = find_matching_tag(content, row, col) {
-                    // 计算内容区域：开始标签后到结束标签前
                     use crate::features::vim_editor::changes::range::{pos_to_offset, offset_to_pos};
 
                     let start_offset = pos_to_offset(content, tag_info.end_row, tag_info.end_col);
@@ -406,7 +411,6 @@ pub fn get_tag_content_range(content: &[String], row: usize, col: usize) -> Opti
                 }
             }
             TagType::EndTag => {
-                // 结束标签没有内容
                 None
             }
         }
@@ -418,9 +422,11 @@ pub fn get_tag_content_range(content: &[String], row: usize, col: usize) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+use ropey::Rope;
+use crate::features::vim_editor::line_utils::line_content;
 
-    fn create_test_content(html: &str) -> Vec<String> {
-        html.lines().map(|s| s.to_string()).collect()
+    fn create_test_content(html: &str) -> Rope {
+        Rope::from_str(html)
     }
 
     #[test]
@@ -460,7 +466,6 @@ mod tests {
 
         let content = create_test_content(html);
 
-        // 测试从不同位置开始查找
         let test_cases = vec![
             (0, 0, 3, "从开头查找"),
             (0, 5, 1, "从 div 属性中查找"),
@@ -473,7 +478,7 @@ mod tests {
 
             if let Some((found_row, found_col)) = find_next_tag_start(&content, row, col, end_row) {
                 println!("  找到: 行{} 列{} '{}'",
-                    found_row, found_col, content[found_row].chars().nth(found_col).unwrap_or(' '));
+                    found_row, found_col, content.line(found_row).chars().nth(found_col).unwrap_or(' '));
             } else {
                 println!("  未找到");
             }
@@ -518,23 +523,21 @@ mod tests {
 
         let content = create_test_content(html);
 
-        // 测试从开始标签查找结束标签
         println!("\n从 <div> 查找匹配的结束标签:");
         if let Some((row, col)) = find_matching_tag(&content, 0, 0) {
             println!("  找到: 行{} 列{} '{}'",
-                row, col, content[row].chars().nth(col).unwrap_or(' '));
+                row, col, content.line(row).chars().nth(col).unwrap_or(' '));
         } else {
             println!("  未找到");
         }
 
-        // 测试从结束标签查找开始标签
         let end_div_pos = html.find("</div>").unwrap();
         let (end_row, end_col) = offset_to_pos_direct(&content, end_div_pos);
 
         println!("\n从 </div> 查找匹配的开始标签:");
         if let Some((row, col)) = find_matching_tag(&content, end_row, end_col) {
             println!("  找到: 行{} 列{} '{}'",
-                row, col, content[row].chars().nth(col).unwrap_or(' '));
+                row, col, content.line(row).chars().nth(col).unwrap_or(' '));
         } else {
             println!("  未找到");
         }
@@ -569,22 +572,22 @@ mod tests {
 
 /// 辅助函数：将偏移量转换为行列
 #[allow(dead_code)]
-fn offset_to_pos_direct(content: &[String], offset: usize) -> (usize, usize) {
+fn offset_to_pos_direct(content: &Rope, offset: usize) -> (usize, usize) {
     let mut remaining = offset;
-    for (row, line) in content.iter().enumerate() {
-        let line_len = line.chars().count();
+    for row in 0..content.len_lines() {
+        let line_len = content.line(row).len_chars();
         if remaining < line_len {
             return (row, remaining);
         }
         remaining -= line_len;
         if remaining > 0 {
-            remaining -= 1; // 跳过换行符
+            remaining -= 1;
         }
     }
-    if content.is_empty() {
+    if content.len_lines() == 0 {
         (0, 0)
     } else {
-        let last_row = content.len() - 1;
-        (last_row, content[last_row].chars().count())
+        let last_row = content.len_lines() - 1;
+        (last_row, content.line(last_row).len_chars())
     }
 }

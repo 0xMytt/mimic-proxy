@@ -15,6 +15,9 @@ pub trait HistoryService: Send + Sync {
     /// 获取所有条目
     async fn list(&self) -> Result<Vec<HistoryEntry>>;
 
+    /// 根据 ID 获取条目
+    async fn get(&self, id: &str) -> Result<Option<HistoryEntry>>;
+
     /// 清空历史
     async fn clear(&self) -> Result<()>;
 
@@ -52,6 +55,14 @@ impl HistoryService for HistoryServiceImpl {
         self.logger.trace(&ctx, format_args!("Listing all history entries"));
 
         self.repository.list().await
+    }
+
+    async fn get(&self, id: &str) -> Result<Option<HistoryEntry>> {
+        let ctx = LogContext::new("services::history");
+
+        self.logger.trace(&ctx, format_args!("Getting history entry: {}", id));
+
+        self.repository.get(id).await
     }
 
     async fn clear(&self) -> Result<()> {

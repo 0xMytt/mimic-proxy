@@ -2,6 +2,7 @@ use indexmap::IndexMap;
 use ratatui::style::Color;
 
 use crate::shared::infrastructure::theme::THEME;
+use crate::shared::http_utils::headers;
 
 /// HTTP 渲染器
 pub struct HttpRenderer;
@@ -15,9 +16,7 @@ impl HttpRenderer {
         body: &[u8],
     ) -> String {
         let mut content = format!("{} {} HTTP/1.1\r\n", method, request_url);
-        for (name, value) in headers.iter() {
-            content.push_str(&format!("{}: {}\r\n", name, value));
-        }
+        content.push_str(&headers::build_http_header_bytes(headers));
         content.push_str("\r\n");
         if !body.is_empty() {
             let body_str = String::from_utf8_lossy(body);
@@ -34,9 +33,7 @@ impl HttpRenderer {
     ) -> String {
         let status_text = Self::get_status_text(status);
         let mut content = format!("HTTP/1.1 {} {}\r\n", status, status_text);
-        for (name, value) in headers.iter() {
-            content.push_str(&format!("{}: {}\r\n", name, value));
-        }
+        content.push_str(&headers::build_http_header_bytes(headers));
         content.push_str("\r\n");
         if !body.is_empty() {
             let body_str = String::from_utf8_lossy(body);

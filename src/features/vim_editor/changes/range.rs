@@ -1,55 +1,61 @@
+use ropey::Rope;
+
 /// 行向量 (row, col) 与全局字符偏移 (usize) 的双向转换
 ///
-/// `content` 以 `Vec<String>` 表示，行末不含换行符。
+/// `content` 以 `Rope` 表示，行末不含换行符。
 /// 全局偏移计算方式：前 row 行的字符数总和 + row（每行之间一个换行符） + col。
 /// 每行的长度取 `line.chars().count()`，保证字符级精度。
 
 /// 将 (row, col) 转换为全局字符偏移
-pub fn pos_to_offset(content: &[String], row: usize, col: usize) -> usize {
+pub fn pos_to_offset(content: &Rope, row: usize, col: usize) -> usize {
     let mut offset = 0usize;
-    for (i, line) in content.iter().enumerate() {
+    for i in 0..content.len_lines() {
         if i == row {
-            let line_len = line.chars().count();
+            let line_len = content.line(i).len_chars();
             return offset + col.min(line_len);
         }
-        offset += line.chars().count() + 1; // +1 for newline
+        offset += content.line(i).len_chars() + 1;
     }
     offset
 }
 
 /// 将全局字符偏移转换为 (row, col)
-pub fn offset_to_pos(content: &[String], offset: usize) -> (usize, usize) {
+pub fn offset_to_pos(content: &Rope, offset: usize) -> (usize, usize) {
     let mut remaining = offset;
-    for (row, line) in content.iter().enumerate() {
-        let line_len = line.chars().count();
+    for row in 0..content.len_lines() {
+        let line_len = content.line(row).len_chars();
         if remaining < line_len {
             return (row, remaining);
         }
         remaining -= line_len;
         if remaining > 0 {
-            remaining -= 1; // 跳过换行符
+            remaining -= 1;
         }
     }
-    if content.is_empty() {
+    if content.len_lines() == 0 {
         (0, 0)
     } else {
-        let last_row = content.len() - 1;
-        (last_row, content[last_row].chars().count())
+        let last_row = content.len_lines() - 1;
+        (last_row, content.line(last_row).len_chars())
     }
 }
 
 /// 获取内容的总字符数（包括换行符）
-pub fn total_chars_with_newlines(content: &[String]) -> usize {
-    if content.is_empty() {
+pub fn total_chars_with_newlines(content: &Rope) -> usize {
+    if content.len_lines() == 0 {
         return 0;
     }
-    let content_chars: usize = content.iter().map(|l| l.chars().count()).sum();
-    content_chars + content.len() - 1 // 每行之间一个换行符
+    let content_chars: usize = (0..content.len_lines()).map(|i| content.line(i).len_chars()).sum();
+    content_chars + content.len_lines() - 1
 }
 
 /// 获取第 row 行的字符数
-pub fn line_len(content: &[String], row: usize) -> usize {
-    content.get(row).map(|l| l.chars().count()).unwrap_or(0)
+pub fn line_len(content: &Rope, row: usize) -> usize {
+    if row < content.len_lines() {
+        content.line(row).len_chars()
+    } else {
+        0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

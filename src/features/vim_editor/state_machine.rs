@@ -109,7 +109,7 @@ impl VimEditor {
                 // 检查是否有任何相邻行需要换行（包括当前行、上一行、下一行）
                 let has_wrapping = self.line_needs_wrapping_at_row(self.cursor_row)
                     || (self.cursor_row > 0 && self.line_needs_wrapping_at_row(self.cursor_row - 1))
-                    || (self.cursor_row + 1 < self.content.len() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
+                    || (self.cursor_row + 1 < self.content.len_lines() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
                 if has_wrapping {
                     self.move_down_visual();
                 } else {
@@ -121,7 +121,7 @@ impl VimEditor {
                 // 检查是否有任何相邻行需要换行（包括当前行、上一行、下一行）
                 let has_wrapping = self.line_needs_wrapping_at_row(self.cursor_row)
                     || (self.cursor_row > 0 && self.line_needs_wrapping_at_row(self.cursor_row - 1))
-                    || (self.cursor_row + 1 < self.content.len() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
+                    || (self.cursor_row + 1 < self.content.len_lines() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
                 if has_wrapping {
                     self.move_down_visual();
                 } else {
@@ -133,7 +133,7 @@ impl VimEditor {
                 // 检查是否有任何相邻行需要换行（包括当前行、上一行、下一行）
                 let has_wrapping = self.line_needs_wrapping_at_row(self.cursor_row)
                     || (self.cursor_row > 0 && self.line_needs_wrapping_at_row(self.cursor_row - 1))
-                    || (self.cursor_row + 1 < self.content.len() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
+                    || (self.cursor_row + 1 < self.content.len_lines() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
                 if has_wrapping {
                     self.move_up_visual();
                 } else {
@@ -145,7 +145,7 @@ impl VimEditor {
                 // 检查是否有任何相邻行需要换行（包括当前行、上一行、下一行）
                 let has_wrapping = self.line_needs_wrapping_at_row(self.cursor_row)
                     || (self.cursor_row > 0 && self.line_needs_wrapping_at_row(self.cursor_row - 1))
-                    || (self.cursor_row + 1 < self.content.len() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
+                    || (self.cursor_row + 1 < self.content.len_lines() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
                 if has_wrapping {
                     self.move_up_visual();
                 } else {
@@ -243,7 +243,7 @@ impl VimEditor {
                     self.delete_visual_no_yank();
                     self.visual_start = None;
                 } else {
-                    let line = &self.content[self.cursor_row];
+                    let line = self.content.line(self.cursor_row);
                     let chars: Vec<char> = line.chars().collect();
                     if self.cursor_col < chars.len() {
                         self.set_feedback("DELETE", &chars[self.cursor_col].to_string());
@@ -264,7 +264,7 @@ impl VimEditor {
                     self.delete_visual_no_yank();
                     self.visual_start = None;
                 } else {
-                    let line = self.content[self.cursor_row].clone();
+                    let line = self.content.line(self.cursor_row).to_string();
                     let chars: Vec<char> = line.chars().collect();
                     if self.cursor_col < chars.len() {
                         let c = chars[self.cursor_col].to_string();
@@ -293,10 +293,15 @@ impl VimEditor {
                     self.delete_visual_no_yank();
                     self.visual_start = None;
                 }
-                let line = self.content[self.cursor_row].clone();
+                let line = self.content.line(self.cursor_row);
                 let chars: Vec<char> = line.chars().collect();
                 let before: String = chars[..self.cursor_col].iter().collect();
-                self.content[self.cursor_row] = before;
+                let char_start = self.content.line_to_char(self.cursor_row);
+                let char_end = self.content.line_to_char(self.cursor_row + 1);
+                let needs_newline = self.cursor_row + 1 < self.content.len_lines();
+                let replacement = if needs_newline { format!("{}\n", before) } else { before };
+                self.content.remove(char_start..char_end);
+                self.content.insert(char_start, &replacement);
                 self.set_insert_mode();
             }
             (KeyCode::Char('y'), false, false) => {
@@ -307,7 +312,7 @@ impl VimEditor {
                     }
                     self.yank_visual();
                 } else {
-                    let line = &self.content[self.cursor_row];
+                    let line = self.content.line(self.cursor_row);
                     let chars: Vec<char> = line.chars().collect();
                     if self.cursor_col < chars.len() {
                         let c = chars[self.cursor_col].to_string();
@@ -498,7 +503,7 @@ impl VimEditor {
                 // 检查是否有任何相邻行需要换行
                 let has_wrapping = self.line_needs_wrapping_at_row(self.cursor_row)
                     || (self.cursor_row > 0 && self.line_needs_wrapping_at_row(self.cursor_row - 1))
-                    || (self.cursor_row + 1 < self.content.len() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
+                    || (self.cursor_row + 1 < self.content.len_lines() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
                 if has_wrapping {
                     self.move_down_visual();
                 } else {
@@ -509,7 +514,7 @@ impl VimEditor {
                 // 检查是否有任何相邻行需要换行
                 let has_wrapping = self.line_needs_wrapping_at_row(self.cursor_row)
                     || (self.cursor_row > 0 && self.line_needs_wrapping_at_row(self.cursor_row - 1))
-                    || (self.cursor_row + 1 < self.content.len() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
+                    || (self.cursor_row + 1 < self.content.len_lines() && self.line_needs_wrapping_at_row(self.cursor_row + 1));
                 if has_wrapping {
                     self.move_up_visual();
                 } else {
@@ -675,7 +680,7 @@ impl VimEditor {
 
         self.pending_keys.push(ch);
 
-        let line = &self.content[self.cursor_row];
+        let line = self.content.line(self.cursor_row);
         let line_len = line.chars().count();
         let cursor_pos = self.cursor_col.min(line_len);
 

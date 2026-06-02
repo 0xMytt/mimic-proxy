@@ -2,6 +2,8 @@
 ///
 /// 用 Retain/Delete/Insert 操作表示文本变更，而非存储全量快照。
 
+use ropey::Rope;
+
 /// 单次变更操作
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
@@ -179,20 +181,24 @@ impl Transaction {
         }
     }
 
-    /// 将事务应用到 `Vec<String>` 内容，同时恢复光标/选区/搜索状态
-    pub fn apply(&self, content: &mut Vec<String>, cursor_row: &mut usize, cursor_col: &mut usize, visual_start: &mut Option<(usize, usize)>,
+    /// 将事务应用到 `Rope` 内容，同时恢复光标/选区/搜索状态
+    pub fn apply(&self, content: &mut Rope, cursor_row: &mut usize, cursor_col: &mut usize, visual_start: &mut Option<(usize, usize)>,
                  search_matches: &mut Vec<(usize, usize, usize)>, current_match_index: &mut Option<usize>) {
-        let old_str = content.join("\n");
+        let old_str = content.to_string();
         let new_str = self.changeset.apply_to_string(&old_str);
 
         *content = if new_str.is_empty() {
-            vec![String::new()]
+            Rope::from_str("\n")
         } else {
-            new_str.split('\n').map(|l| l.to_string()).collect()
+            Rope::from_str(&new_str)
         };
 
-        *cursor_row = self.cursor_row.min(content.len().saturating_sub(1));
-        let row_len = content[*cursor_row].chars().count();
+        *cursor_row = self.cursor_row.min(content.len_lines().saturating_sub(1));
+        let row_len = if *cursor_row < content.len_lines() {
+            content.line(*cursor_row).len_chars()
+        } else {
+            0
+        };
         *cursor_col = self.cursor_col.min(row_len);
         *visual_start = self.visual_start;
         *search_matches = self.search_matches.clone();

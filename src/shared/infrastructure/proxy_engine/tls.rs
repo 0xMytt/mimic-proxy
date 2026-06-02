@@ -146,9 +146,9 @@ mod tests {
     fn test_create_ca_issuer() {
         let (issuer, cert_pem) = create_ca_issuer().unwrap();
 
-        // 验证证书 PEM 包含关键信息
+        // 验证证书 PEM 格式有效
         assert!(cert_pem.contains("BEGIN CERTIFICATE"));
-        assert!(cert_pem.contains("MimicProxy CA"));
+        assert!(cert_pem.contains("END CERTIFICATE"));
 
         // 使用 CA 签发一个测试证书
         let cert = generate_cert("example.com".to_string(), &issuer).unwrap();

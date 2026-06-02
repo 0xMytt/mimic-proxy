@@ -17,7 +17,6 @@ use crate::{
     shared::infrastructure::theme::THEME,
     shared::infrastructure::view::View,
     shared::infrastructure::line_input::{LineEditMode, LineInput},
-    shared::layout_utils,
 };
 
 /// 终端焦点模式
@@ -38,7 +37,6 @@ pub enum PendingTerminalAction {
 /// 终端视图
 pub struct TerminalView {
     scroll_offset: usize,
-    show_help: bool,
     cached_content: Option<TerminalContent>,
     cached_active: bool,
     pub pending_action: Option<PendingTerminalAction>,
@@ -57,7 +55,6 @@ impl TerminalView {
     pub fn new() -> Self {
         Self {
             scroll_offset: 0,
-            show_help: false,
             cached_content: None,
             cached_active: false,
             pending_action: None,
@@ -142,12 +139,10 @@ impl TerminalView {
         self.needs_refresh = false;
     }
 
-    pub fn check_resize(&mut self, area: Rect, show_help: bool) {
-        let terminal_area = layout_utils::help_content_area(area, show_help);
-
+    pub fn check_resize(&mut self, area: Rect) {
         let input_bar_height = 3u16;
-        let actual_rows = terminal_area.height.saturating_sub(input_bar_height + 2);
-        let actual_cols = terminal_area.width.saturating_sub(2);
+        let actual_rows = area.height.saturating_sub(input_bar_height + 2);
+        let actual_cols = area.width.saturating_sub(2);
         let current_size = (actual_rows, actual_cols);
 
         if self.last_size != Some(current_size) {
@@ -220,87 +215,6 @@ impl TerminalView {
     }
 
     #[allow(dead_code)]
-    fn toggle_help(&mut self) {
-        self.show_help = !self.show_help;
-        self.content_changed = true;
-    }
-
-    fn render_help(&self) -> Vec<Line> {
-        vec![
-            Line::from(vec![
-                Span::styled("Terminal Shortcuts:", THEME.highlight.add_modifier(Modifier::BOLD)),
-            ]),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("[?]", THEME.shortcut_key),
-                Span::raw(" Toggle help    "),
-                Span::styled("[Esc]", THEME.shortcut_key),
-                Span::raw(" Close view"),
-            ]),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Display Mode:", THEME.title),
-            ]),
-            Line::from(vec![
-                Span::styled("[j/k]", THEME.shortcut_key),
-                Span::raw(" Scroll line    "),
-                Span::styled("[↑/↓]", THEME.shortcut_key),
-                Span::raw(" Scroll line"),
-            ]),
-            Line::from(vec![
-                Span::styled("[PgUp/PgDn]", THEME.shortcut_key),
-                Span::raw(" Page scroll   "),
-                Span::styled("[g/G]", THEME.shortcut_key),
-                Span::raw(" Top/Bottom"),
-            ]),
-            Line::from(vec![
-                Span::styled("[Enter]", THEME.shortcut_key),
-                Span::raw(" Focus input  "),
-                Span::styled("[Esc]", THEME.shortcut_key),
-                Span::raw(" Focus display"),
-            ]),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Input Mode:", THEME.title),
-            ]),
-            Line::from(vec![
-                Span::styled("[Enter]", THEME.shortcut_key),
-                Span::raw(" Send command  "),
-                Span::styled("[↑/↓]", THEME.shortcut_key),
-                Span::raw(" History"),
-            ]),
-            Line::from(vec![
-                Span::styled("[Ctrl+U]", THEME.shortcut_key),
-                Span::raw(" Clear line    "),
-                Span::styled("[Esc]", THEME.shortcut_key),
-                Span::raw(" Back to display"),
-            ]),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Note: ", THEME.highlight),
-                Span::styled("All traffic from this terminal is captured",
-                    THEME.secondary),
-            ]),
-        ]
-    }
-
-    fn render_empty(&self) -> Vec<Line> {
-        vec![
-            Line::from(""),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Terminal is not running", THEME.highlight),
-            ]),
-            Line::from(""),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Press ", THEME.border),
-                Span::styled("?", THEME.shortcut_key),
-                Span::styled(" for help", THEME.border),
-            ]),
-        ]
-    }
-
     fn get_max_scroll(&self) -> usize {
         if let Some(content) = &self.cached_content {
             content.lines.len().saturating_sub(content.screen_lines)
@@ -397,8 +311,6 @@ impl TerminalView {
 
 impl View for TerminalView {
     fn render(&self, f: &mut Frame, area: Rect) {
-        let (main_area, help_area) = layout_utils::split_help_area(area, self.show_help);
-
         let input_bar_height = 3u16;
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -406,7 +318,7 @@ impl View for TerminalView {
                 Constraint::Min(1),
                 Constraint::Length(input_bar_height),
             ].as_ref())
-            .split(main_area);
+            .split(area);
 
         let display_area = chunks[0];
         let input_area = chunks[1];
@@ -460,7 +372,10 @@ impl View for TerminalView {
                 }
             }
         } else {
-            self.render_empty()
+            crate::shared::empty_state::empty_lines(
+                "Terminal is not running",
+                &[("Space+5", " to start terminal"), ("Space+?", " to show help")],
+            )
         };
 
         let status_label = if self.cached_active {
@@ -479,8 +394,8 @@ impl View for TerminalView {
                 Block::default()
                     .title(vec![
                         Span::styled(" Terminal ", THEME.title),
-                        Span::raw(" "),
                         status_label,
+                        Span::raw(" "),
                     ])
                     .title_style(Style::default())
                     .borders(Borders::ALL)
@@ -496,7 +411,7 @@ impl View for TerminalView {
         };
         let input_block = Block::default()
             .title(Span::styled(
-                format!("{}{}", " Input", if self.focus == TerminalFocus::Input { " [FOCUSED]" } else { "" }),
+                format!(" Input{}", if self.focus == TerminalFocus::Input { " [FOCUSED] " } else { " " }),
                 THEME.title,
             ))
             .borders(Borders::ALL)
@@ -506,44 +421,23 @@ impl View for TerminalView {
                 THEME.term_border_blur
             });
 
-        let display_text = if self.line_input.buffer.is_empty() && self.focus == TerminalFocus::Display {
-            String::new()
-        } else {
-            self.line_input.display_text()
-        };
-
-        let (text_before_cursor, text_after_cursor) = {
-            let pos = self.line_input.cursor.min(display_text.chars().count());
-            let before: String = display_text.chars().take(pos).collect();
-            let after: String = display_text.chars().skip(pos).collect();
-            (before, after)
-        };
+        let (before, cursor_char, after) = self.line_input.split_at_cursor();
         let input_paragraph = Paragraph::new(Line::from(vec![
             Span::styled(focus_indicator, THEME.term_focus_indicator),
-            Span::raw(text_before_cursor),
+            Span::raw(before),
             if self.focus == TerminalFocus::Input {
-                Span::styled("█", THEME.term_cursor)
+                Span::styled(
+                    cursor_char.map(|c| c.to_string()).unwrap_or_else(|| " ".to_string()),
+                    Style::default().reversed(),
+                )
             } else {
-                Span::raw("")
+                Span::raw(cursor_char.map(|c| c.to_string()).unwrap_or_default())
             },
-            Span::raw(text_after_cursor),
+            Span::raw(after),
         ]))
         .block(input_block);
 
         f.render_widget(input_paragraph, input_area);
-
-        if let Some(help_area) = help_area {
-            let help_lines = self.render_help();
-            let help_paragraph = Paragraph::new(help_lines)
-                .block(
-                    Block::default()
-                        .title(" Help ")
-                        .title_style(THEME.title)
-                        .borders(Borders::ALL)
-                )
-                .wrap(Wrap { trim: true });
-            f.render_widget(help_paragraph, help_area);
-        }
     }
 
     fn handle_input(&mut self, event: KeyEvent) -> AnyhowResult<()> {
@@ -559,5 +453,23 @@ impl View for TerminalView {
 
     fn name(&self) -> &str {
         "Terminal"
+    }
+
+    fn help_entries(&self) -> Vec<(String, String)> {
+        match self.focus {
+            TerminalFocus::Display => vec![
+                ("j/k".into(),     "Scroll line".into()),
+                ("↑/↓".into(),    "Scroll line".into()),
+                ("PgUp/PgDn".into(), "Page scroll".into()),
+                ("g/G".into(),    "Top/Bottom".into()),
+                ("Enter".into(),  "Focus input".into()),
+            ],
+            TerminalFocus::Input => vec![
+                ("Enter".into(),  "Send command".into()),
+                ("↑/↓".into(),    "History".into()),
+                ("^U".into(),     "Clear line".into()),
+                ("Esc".into(),    "Back to display".into()),
+            ],
+        }
     }
 }

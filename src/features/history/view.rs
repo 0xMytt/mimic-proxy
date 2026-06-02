@@ -3,21 +3,22 @@
 //! 显示 HTTP 请求历史记录列表
 
 use ratatui::{
-    layout::{Alignment, Constraint, Rect},
-    style::{Color, Modifier, Style},
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState},
     Frame,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::Arc;
+use std::sync::RwLock;
 use std::collections::HashSet;
 use anyhow::Result as AnyhowResult;
 use chrono::{DateTime, Local};
 
 use crate::{
-    shared::models::HistoryEntry,
-    features::history::HistoryService,
+    shared::models::{HistoryEntry, BypassHostEntry},
+    features::history::{HistoryService, BypassModal},
     shared::infrastructure::theme::THEME,
     shared::http_utils::renderer::HttpRenderer,
     shared::infrastructure::view::View,
@@ -40,7 +41,9 @@ struct FilterModal {
     params_filter: LineInput,
     size_min: LineInput,
     size_max: LineInput,
-    /// 当前活动的输入字段（0=text, 1=host, 2=params, 3=size_min, 4=size_max）
+    extension_show: LineInput,
+    extension_hide: LineInput,
+    /// 当前活动的输入字段（0=text~6=extension_hide）
     active_field: usize,
 
     // 第二页：Checkbox 筛选
@@ -48,8 +51,10 @@ struct FilterModal {
     selected_methods: HashSet<String>,
     /// 选中的状态码范围
     selected_status_ranges: HashSet<String>,
-    /// 是否过滤静态资源（默认 false，不过滤）
-    filter_static_resources: bool,
+    /// 选中的 MIME 类型（空=不过滤）
+    selected_mime_types: HashSet<String>,
+    /// 开启全选的父分组名（"method"/"status"/"mime"）
+    select_all_groups: HashSet<String>,
 }
 
 impl FilterModal {
@@ -63,26 +68,48 @@ impl FilterModal {
         vec!["2xx", "3xx", "4xx", "5xx"]
     }
 
-    /// 检查 URL 是否是静态资源
-    fn is_static_resource(url: &str) -> bool {
-        let path = if let Ok(uri) = url.parse::<hyper::Uri>() {
-            uri.path().to_lowercase()
+    fn mime_type_options() -> Vec<&'static str> {
+        vec!["HTML", "XML", "CSS", "Other-text", "Script", "Images", "Flash", "Other-binary"]
+    }
+
+    /// 根据 Content-Type 返回对应的 MIME 分类
+    fn classify_content_type(content_type: &str) -> &'static str {
+        let ct = content_type.to_lowercase();
+        if ct.contains("text/html") || ct.contains("application/xhtml") {
+            "HTML"
+        } else if ct.contains("javascript") || ct.contains("ecmascript") {
+            "Script"
+        } else if ct.contains("text/css") {
+            "CSS"
+        } else if ct.contains("text/xml") || ct.contains("application/xml")
+            || ct.contains("application/rss") || ct.contains("application/atom")
+        {
+            "XML"
+        } else if ct.starts_with("text/") {
+            "Other-text"
+        } else if ct.starts_with("image/") {
+            "Images"
+        } else if ct.contains("x-shockwave-flash") {
+            "Flash"
         } else {
-            url.to_lowercase()
-        };
+            "Other-binary"
+        }
+    }
 
-        const STATIC_EXTENSIONS: &[&str] = &[
-            ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".svg", ".webp",
-            ".woff", ".woff2", ".ttf", ".otf", ".eot",
-            ".js", ".mjs",
-            ".css",
-            ".mp4", ".mp3", ".wav", ".avi", ".mov", ".wmv", ".flv", ".swf",
-        ];
-
-        STATIC_EXTENSIONS.iter().any(|ext| path.ends_with(ext))
+    fn extract_extension(path: &str) -> Option<String> {
+        let filename = path.trim_end_matches('/').split('/').last()?;
+        let dot = filename.rfind('.')?;
+        if dot == 0 { return None; }
+        Some(filename[dot + 1..].to_lowercase())
     }
 
     fn new() -> Self {
+        let mut ext_show = LineInput::filter();
+        // 默认显示所有扩展名（空字符串 = 不过滤）
+        ext_show.buffer = String::new();
+        let mut ext_hide = LineInput::filter();
+        // 默认隐藏静态资源文件
+        ext_hide.buffer = "png,ico,css,woff,woff2,ttf,svg,jpg,jpeg,gif".to_string();
         Self {
             current_page: 0,
             cursor_row: 0,
@@ -92,10 +119,13 @@ impl FilterModal {
             params_filter: LineInput::filter(),
             size_min: LineInput::filter(),
             size_max: LineInput::filter(),
+            extension_show: ext_show,
+            extension_hide: ext_hide,
             active_field: 0,
             selected_methods: HashSet::new(),
             selected_status_ranges: HashSet::new(),
-            filter_static_resources: false,  // 默认不过滤
+            selected_mime_types: HashSet::new(),
+            select_all_groups: HashSet::new(),
         }
     }
 
@@ -107,61 +137,30 @@ impl FilterModal {
             2 => &mut self.params_filter,
             3 => &mut self.size_min,
             4 => &mut self.size_max,
+            5 => &mut self.extension_show,
+            6 => &mut self.extension_hide,
             _ => &mut self.text_filter,
         }
     }
 
-    /// 使用 Ctrl+j/k 在行之间切换，Ctrl+h/l 在 Size 字段的 min/max 之间切换
-    /// j: 向下移动到下一行
-    /// k: 向上移动到上一行
-    /// h: 在 Size 字段内向左移动（Max -> Min）
-    /// l: 在 Size 字段内向右移动（Min -> Max）
+    /// 使用 Ctrl+j/k 在行之间切换
     fn navigate_fields(&mut self, direction: char) {
         match direction {
             'j' => {
-                // 向下移动到下一行
-                if self.cursor_row < 3 {
+                if self.cursor_row < 6 {
                     self.cursor_row += 1;
                     self.cursor_item = 0;
                 }
-                // 更新 active_field
-                self.active_field = match self.cursor_row {
-                    0 => 0, // Search
-                    1 => 1, // Host
-                    2 => 2, // Params
-                    3 => 3, // Size Min (默认)
-                    _ => self.active_field,
-                };
+                self.active_field = self.cursor_row.min(6);
             }
             'k' => {
-                // 向上移动到上一行
                 if self.cursor_row > 0 {
                     self.cursor_row -= 1;
                     self.cursor_item = 0;
                 }
-                // 更新 active_field
-                self.active_field = match self.cursor_row {
-                    0 => 0, // Search
-                    1 => 1, // Host
-                    2 => 2, // Params
-                    3 => 3, // Size Min (默认)
-                    _ => self.active_field,
-                };
+                self.active_field = self.cursor_row.min(6);
             }
-            'h' => {
-                // 在 Size 字段内向左移动（Max -> Min）
-                if self.cursor_row == 3 && self.cursor_item > 0 {
-                    self.cursor_item -= 1;
-                    self.active_field = 3; // Size Min
-                }
-            }
-            'l' => {
-                // 在 Size 字段内向右移动（Min -> Max）
-                if self.cursor_row == 3 && self.cursor_item < 1 {
-                    self.cursor_item += 1;
-                    self.active_field = 4; // Size Max
-                }
-            }
+            'h' | 'l' => {}
             _ => {}
         }
     }
@@ -200,21 +199,24 @@ impl FilterModal {
     fn toggle_current_item(&mut self) {
         match self.current_page {
             1 => {
-                // 第二页：Checkbox 筛选
                 let methods = Self::method_options();
                 let status_ranges = Self::status_range_options();
+                let methods_per_row = 4usize;
 
-                if self.cursor_row == 0 {
+                let method_rows = (methods.len() + methods_per_row - 1) / methods_per_row;
+
+                if self.cursor_row < method_rows {
                     // Method 行
-                    if self.cursor_item < methods.len() {
-                        let method = methods[self.cursor_item].to_string();
+                    let flat_idx = self.cursor_row * methods_per_row + self.cursor_item;
+                    if flat_idx < methods.len() {
+                        let method = methods[flat_idx].to_string();
                         if self.selected_methods.contains(&method) {
                             self.selected_methods.remove(&method);
                         } else {
                             self.selected_methods.insert(method);
                         }
                     }
-                } else if self.cursor_row == 1 {
+                } else if self.cursor_row == method_rows {
                     // Status 行
                     if self.cursor_item < status_ranges.len() {
                         let range = status_ranges[self.cursor_item].to_string();
@@ -224,10 +226,19 @@ impl FilterModal {
                             self.selected_status_ranges.insert(range);
                         }
                     }
-                } else if self.cursor_row == 2 {
-                    // 静态资源过滤行
-                    if self.cursor_item == 0 {
-                        self.filter_static_resources = !self.filter_static_resources;
+                } else if self.cursor_row > method_rows {
+                    // MIME 行
+                    let mime_per_row = 4usize;
+                    let mime_row = self.cursor_row - (method_rows + 1);
+                    let flat_idx = mime_row * mime_per_row + self.cursor_item;
+                    let mime_types = Self::mime_type_options();
+                    if flat_idx < mime_types.len() {
+                        let mime = mime_types[flat_idx].to_string();
+                        if self.selected_mime_types.contains(&mime) {
+                            self.selected_mime_types.remove(&mime);
+                        } else {
+                            self.selected_mime_types.insert(mime);
+                        }
                     }
                 }
             }
@@ -306,14 +317,14 @@ impl FilterModal {
                 };
 
                 // 5. Method 筛选（Checkbox）
-                let method_match = if self.selected_methods.is_empty() {
+                let method_match = if self.group_all_selected("method") || self.selected_methods.is_empty() {
                     true
                 } else {
                     self.selected_methods.contains(&e.method)
                 };
 
                 // 6. Status 筛选（Checkbox）
-                let status_match = if self.selected_status_ranges.is_empty() {
+                let status_match = if self.group_all_selected("status") || self.selected_status_ranges.is_empty() {
                     true
                 } else {
                     if let Some(status) = e.status {
@@ -334,26 +345,92 @@ impl FilterModal {
                     }
                 };
 
-                // 7. 静态资源筛选（Checkbox，默认关闭）
-                let static_resource_match = if self.filter_static_resources {
-                    !Self::is_static_resource(&e.url)
-                } else {
+                // 7. MIME 筛选
+                let mime_match = if self.group_all_selected("mime") || self.selected_mime_types.is_empty() {
                     true
+                } else {
+                    e.content_type.as_deref()
+                        .map(Self::classify_content_type)
+                        .map_or(false, |mime| self.selected_mime_types.contains(mime))
+                };
+
+                // 8. Extension 筛选
+                let ext_match = {
+                    let ext = Self::extract_extension(&e.path);
+                    let show = self.extension_show.buffer.trim();
+                    let hide = self.extension_hide.buffer.trim();
+                    let show_pass = if show.is_empty() {
+                        true
+                    } else {
+                        ext.as_ref().map_or(false, |e| {
+                            show.split(',').any(|s| s.trim().eq_ignore_ascii_case(e))
+                        })
+                    };
+                    let hide_pass = if hide.is_empty() {
+                        true
+                    } else {
+                        ext.as_ref().map_or(true, |e| {
+                            !hide.split(',').any(|s| s.trim().eq_ignore_ascii_case(e))
+                        })
+                    };
+                    show_pass && hide_pass
                 };
 
                 text_match && host_match && params_match && size_match
-                    && method_match && status_match && static_resource_match
+                    && method_match && status_match && mime_match && ext_match
             })
             .cloned()
             .collect()
     }
 
+    /// 切换当前父分类的全选状态
+    fn toggle_select_all(&mut self) {
+        let mpr = 4usize;
+        let mr = (Self::method_options().len() + mpr - 1) / mpr;
+        let group = if self.cursor_row < mr {
+            "method"
+        } else if self.cursor_row == mr {
+            "status"
+        } else {
+            "mime"
+        };
+        if self.select_all_groups.contains(group) {
+            self.select_all_groups.remove(group);
+        } else {
+            self.select_all_groups.insert(group.to_string());
+        }
+    }
+
+    fn group_all_selected(&self, group: &str) -> bool {
+        self.select_all_groups.contains(group)
+    }
+
+    /// 第二页的最大行索引
+    fn max_checkbox_row(&self) -> usize {
+        let methods_per_row = 4usize;
+        let method_rows = (Self::method_options().len() + methods_per_row - 1) / methods_per_row;
+        let mime_per_row = 4usize;
+        let mime_rows = (Self::mime_type_options().len() + mime_per_row - 1) / mime_per_row;
+        method_rows + 1 /* status */ + mime_rows - 1
+    }
+
     /// 获取指定行的项目数
     fn get_row_item_count(&self, row: usize) -> usize {
+        let methods_per_row = 4usize;
+        let method_rows = (Self::method_options().len() + methods_per_row - 1) / methods_per_row;
+        let mime_per_row = 4usize;
+        let mime_rows = (Self::mime_type_options().len() + mime_per_row - 1) / mime_per_row;
         match row {
-            0 => Self::method_options().len(),
-            1 => Self::status_range_options().len(),
-            2 => 1,  // 静态资源过滤只有一个选项
+            r if r < method_rows => {
+                let remaining = Self::method_options().len().saturating_sub(r * methods_per_row);
+                remaining.min(methods_per_row)
+            }
+            r if r == method_rows => Self::status_range_options().len(),
+            r if r > method_rows && r <= method_rows + mime_rows => {
+                let mime_offset = r - (method_rows + 1);
+                let remaining = Self::mime_type_options().len().saturating_sub(mime_offset * mime_per_row);
+                remaining.min(mime_per_row)
+            }
             _ => 0,
         }
     }
@@ -364,6 +441,7 @@ impl FilterModal {
 pub enum ModalType {
     None,
     Filter,
+    Bypass,
 }
 
 /// 历史记录视图
@@ -372,6 +450,8 @@ pub struct HistoryView {
     state: TableState,
     modal: ModalType,
     filter_modal: FilterModal,
+    bypass_modal: Option<BypassModal>,
+    bypass_list: Arc<RwLock<Vec<BypassHostEntry>>>,
     entries_cache: Vec<HistoryEntry>,
     /// 待处理的操作（跳转到Replay）
     pub pending_replay: bool,
@@ -383,7 +463,7 @@ pub struct HistoryView {
 
 impl HistoryView {
     /// 创建新的历史记录视图
-    pub fn new(history_service: Arc<dyn HistoryService>) -> Self {
+    pub fn new(history_service: Arc<dyn HistoryService>, bypass_list: Arc<RwLock<Vec<BypassHostEntry>>>) -> Self {
         let mut state = TableState::default();
         state.select(Some(0));
 
@@ -392,6 +472,8 @@ impl HistoryView {
             state,
             modal: ModalType::None,
             filter_modal: FilterModal::new(),
+            bypass_modal: None,
+            bypass_list,
             entries_cache: Vec::new(),
             pending_replay: false,
             pending_clear: false,
@@ -404,6 +486,35 @@ impl HistoryView {
         if let Ok(entries) = self.history_service.list().await {
             self.entries_cache = entries;
         }
+    }
+
+    /// 增量添加条目到缓存
+    pub async fn on_entry_added(&mut self, id: &str) {
+        if let Ok(Some(entry)) = self.history_service.get(id).await {
+            // 避免重复
+            if !self.entries_cache.iter().any(|e| e.id == id) {
+                self.entries_cache.push(entry);
+            }
+        }
+    }
+
+    /// 增量更新缓存中的条目
+    pub async fn on_entry_updated(&mut self, id: &str) {
+        if let Ok(Some(entry)) = self.history_service.get(id).await {
+            if let Some(existing) = self.entries_cache.iter_mut().find(|e| e.id == id) {
+                *existing = entry;
+            }
+        }
+    }
+
+    /// 从缓存中移除条目
+    pub fn on_entry_removed(&mut self, id: &str) {
+        self.entries_cache.retain(|e| e.id != id);
+    }
+
+    /// 清空缓存
+    pub fn on_cleared(&mut self) {
+        self.entries_cache.clear();
     }
 
     /// 选择下一项
@@ -496,10 +607,26 @@ impl HistoryView {
         self.modal = ModalType::Filter;
     }
 
+    /// 检查是否有模态框活动
+    pub fn is_modal_active(&self) -> bool {
+        self.modal != ModalType::None
+    }
+
     /// 关闭模态框
     pub fn close_modal(&mut self) {
         self.modal = ModalType::None;
-        // 不清除 filter_modal，保留筛选条件
+        self.bypass_modal = None;
+    }
+
+    /// 打开绕过主机列表弹窗
+    pub fn open_bypass(&mut self) {
+        self.modal = ModalType::Bypass;
+        self.bypass_modal = Some(BypassModal::new(self.bypass_list.clone()));
+    }
+
+    /// 获取绕过主机列表引用
+    pub fn bypass_list(&self) -> Arc<RwLock<Vec<BypassHostEntry>>> {
+        self.bypass_list.clone()
     }
 
     /// 清空所有历史记录
@@ -570,34 +697,16 @@ impl HistoryView {
         let entries = self.get_filtered_entries();
 
         if entries.is_empty() {
-            let empty_text = vec![
-                Line::from(""),
-                Line::from("No requests captured yet"),
-                Line::from("Configure your browser to use the proxy"),
-                Line::from("to start seeing requests here."),
-                Line::from(""),
-                Line::from(vec![
-                    Span::styled("Press ", THEME.highlight),
-                    Span::styled("[F]", THEME.shortcut_key),
-                    Span::styled(" to open filter", THEME.highlight),
-                ]),
-                Line::from(vec![
-                    Span::styled("Press ", THEME.highlight),
-                    Span::styled("[i]", THEME.shortcut_key),
-                    Span::styled(" to toggle intercept", THEME.highlight),
-                ]),
-            ];
-
-            let paragraph = Paragraph::new(empty_text)
-                .alignment(Alignment::Center)
-                .block(
-                    Block::default()
-                        .title(" History ")
-                    .title_style(THEME.title)
-                    .borders(Borders::ALL)
+            crate::shared::empty_state::render_empty_view(
+                f, area, " History ", THEME.border,
+                "No requests captured yet",
+                &[
+                    ("Space+?", " to show help"),
+                    ("Space+f", " to open filter"),
+                    ("Space+p", " to edit bypass hosts"),
+                    ("Space+i", " to toggle intercept"),
+                ],
             );
-
-            f.render_widget(paragraph, area);
             return;
         }
 
@@ -732,291 +841,216 @@ impl HistoryView {
 
     /// 渲染筛选弹窗的第一页（文本输入）
     fn render_filter_text_page(&self, f: &mut Frame, area: Rect) {
-        let popup_area = Rect::new(
-            (area.width.saturating_sub(80)) / 2,
-            (area.height.saturating_sub(18)) / 2,
-            80,
-            18,
-        );
+        const POPUP_W: u16 = 66;
+        let row_count = 11u16;
+        let popup_w = area.width.min(POPUP_W);
+        let popup_h = row_count.min(area.height.saturating_sub(4));
+        let x = area.x + (area.width.saturating_sub(popup_w)) / 2;
+        let y = area.y + (area.height.saturating_sub(popup_h)) / 2;
+        let popup = Rect::new(x, y, popup_w, popup_h);
 
-        // 清除背景区域
-        f.render_widget(Clear, popup_area);
+        f.render_widget(Clear, popup);
+        let bg = Block::default().style(Style::default().bg(THEME.popup_bg));
+        f.render_widget(bg, popup);
 
-        // 第一页有5个字段：Search(0), Host(1), Params(2), Size Min(3), Size Max(4)
-        // 根据活动字段决定标签样式（激活字段显示为白色）
-        let label_style = |field: usize| -> Style {
-            if self.filter_modal.active_field == field {
-                Style::default().fg(Color::White)
-            } else {
-                THEME.label
-            }
-        };
+        let outer = Block::default()
+            .title(" Filter ")
+            .title_style(THEME.popup_title)
+            .borders(Borders::ALL)
+            .border_style(THEME.popup_border);
+        f.render_widget(&outer, popup);
+        let inner = outer.inner(popup);
 
-        // Size字段：cursor_item 0=min, 1=max
-        let min_style = if self.filter_modal.active_field == 3 {
-            Style::default().fg(Color::White)
-        } else {
-            THEME.label
-        };
-        let max_style = if self.filter_modal.active_field == 4 {
-            Style::default().fg(Color::White)
-        } else {
-            THEME.label
-        };
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
 
-        // 预先计算显示文本（避免临时值问题）
-        let search_text = if self.filter_modal.text_filter.buffer.is_empty() {
-            "(URL/Path/Method)".to_string()
-        } else {
-            self.filter_modal.text_filter.display_text()
-        };
-        let host_text = if self.filter_modal.host_filter.buffer.is_empty() {
-            "(comma-separated OR)".to_string()
-        } else {
-            self.filter_modal.host_filter.display_text()
-        };
-        let params_text = if self.filter_modal.params_filter.buffer.is_empty() {
-            "(comma-separated OR)".to_string()
-        } else {
-            self.filter_modal.params_filter.display_text()
-        };
-        let size_min_text = if self.filter_modal.size_min.buffer.is_empty() {
-            "min".to_string()
-        } else {
-            self.filter_modal.size_min.display_text()
-        };
-        let size_max_text = if self.filter_modal.size_max.buffer.is_empty() {
-            "max".to_string()
-        } else {
-            self.filter_modal.size_max.display_text()
-        };
+        let active = self.filter_modal.active_field;
 
-        let page_indicator = "Page 1/2";
-        let text = vec![
-            Line::from(vec![
-                Span::styled("Filter Requests ", THEME.popup_title),
-                Span::styled(page_indicator, THEME.secondary),
-            ]),
-            Line::from(""),
-            Line::from("Text Filters (use Ctrl+h/j/k/l to move between fields):"),
-            Line::from(""),
-            {
-                let pos = self.filter_modal.text_filter.cursor.min(search_text.chars().count());
-                let before: String = search_text.chars().take(pos).collect();
-                let after: String = search_text.chars().skip(pos).collect();
+        let mut lines: Vec<Line> = Vec::new();
+
+        macro_rules! input_line {
+            ($idx:expr, $pre:expr, $input:expr) => {{
+                let is_active = active == $idx;
+                let st = if is_active { THEME.highlight } else { THEME.label };
+                let txt = if is_active { THEME.value } else { THEME.secondary };
+                let (b, c, a) = $input.split_at_cursor();
+                let cur_ch = c.map(|c| c.to_string());
+                let (cur_txt, cur_st) = if is_active {
+                    (cur_ch.unwrap_or_else(|| " ".to_string()), txt.reversed())
+                } else {
+                    (cur_ch.unwrap_or_default(), txt)
+                };
                 Line::from(vec![
-                    Span::styled("Search:  ", label_style(0)),
-                    Span::styled(before, if self.filter_modal.active_field == 0 { THEME.highlight } else { THEME.secondary }),
-                    Span::styled("█", if self.filter_modal.active_field == 0 { THEME.value } else { THEME.secondary }),
-                    Span::styled(after, if self.filter_modal.active_field == 0 { THEME.highlight } else { THEME.secondary }),
+                    Span::styled($pre, st),
+                    Span::styled(b, txt),
+                    Span::styled(cur_txt, cur_st),
+                    Span::styled(a, txt),
                 ])
-            },
-            {
-                let pos = self.filter_modal.host_filter.cursor.min(host_text.chars().count());
-                let before: String = host_text.chars().take(pos).collect();
-                let after: String = host_text.chars().skip(pos).collect();
-                Line::from(vec![
-                    Span::styled("Host:    ", label_style(1)),
-                    Span::styled(before, if self.filter_modal.active_field == 1 { THEME.highlight } else { THEME.secondary }),
-                    Span::styled("█", if self.filter_modal.active_field == 1 { THEME.value } else { THEME.secondary }),
-                    Span::styled(after, if self.filter_modal.active_field == 1 { THEME.highlight } else { THEME.secondary }),
-                ])
-            },
-            {
-                let pos = self.filter_modal.params_filter.cursor.min(params_text.chars().count());
-                let before: String = params_text.chars().take(pos).collect();
-                let after: String = params_text.chars().skip(pos).collect();
-                Line::from(vec![
-                    Span::styled("Params:  ", label_style(2)),
-                    Span::styled(before, if self.filter_modal.active_field == 2 { THEME.highlight } else { THEME.secondary }),
-                    Span::styled("█", if self.filter_modal.active_field == 2 { THEME.value } else { THEME.secondary }),
-                    Span::styled(after, if self.filter_modal.active_field == 2 { THEME.highlight } else { THEME.secondary }),
-                ])
-            },
-            {
-                let min_pos = self.filter_modal.size_min.cursor.min(size_min_text.chars().count());
-                let min_before: String = size_min_text.chars().take(min_pos).collect();
-                let min_after: String = size_min_text.chars().skip(min_pos).collect();
-                let max_pos = self.filter_modal.size_max.cursor.min(size_max_text.chars().count());
-                let max_before: String = size_max_text.chars().take(max_pos).collect();
-                let max_after: String = size_max_text.chars().skip(max_pos).collect();
-                Line::from(vec![
-                    Span::styled("Size:    ", label_style(3)),
-                    Span::styled("Min:", min_style),
-                    Span::styled(min_before, if self.filter_modal.active_field == 3 { THEME.highlight } else { THEME.secondary }),
-                    Span::styled("█", if self.filter_modal.active_field == 3 { THEME.value } else { THEME.secondary }),
-                    Span::styled(min_after, if self.filter_modal.active_field == 3 { THEME.highlight } else { THEME.secondary }),
-                    Span::raw("  "),
-                    Span::styled("Max:", max_style),
-                    Span::styled(max_before, if self.filter_modal.active_field == 4 { THEME.highlight } else { THEME.secondary }),
-                    Span::styled("█", if self.filter_modal.active_field == 4 { THEME.value } else { THEME.secondary }),
-                    Span::styled(max_after, if self.filter_modal.active_field == 4 { THEME.highlight } else { THEME.secondary }),
-                    Span::styled(" (B/KB/MB)", THEME.secondary),
-                ])
-            },
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Tab", THEME.highlight),
-                Span::raw(" - Page 2  "),
-                Span::styled("Esc", THEME.highlight),
-                Span::raw(" - Close  "),
-                Span::styled("Ctrl+U", THEME.highlight),
-                Span::raw(" - Clear field"),
-            ]),
-        ];
+            }};
+        }
 
-        let paragraph = Paragraph::new(text)
-                .block(
-                    Block::default()
-                        .style(Style::default().bg(THEME.popup_bg))
-                        .title(" Filter ")
-                        .title_style(THEME.popup_title)
-                        .borders(Borders::ALL)
-                        .border_style(THEME.popup_border)
-                )
-            .wrap(Wrap { trim: true });
+        lines.push(input_line!(0, "Search:   ", &self.filter_modal.text_filter));
+        lines.push(input_line!(1, "Host:     ", &self.filter_modal.host_filter));
+        lines.push(input_line!(2, "Params:   ", &self.filter_modal.params_filter));
+        lines.push(input_line!(3, "Size Min: ", &self.filter_modal.size_min));
+        lines.push(input_line!(4, "     Max: ", &self.filter_modal.size_max));
+        lines.push(input_line!(5, "Ext Show: ", &self.filter_modal.extension_show));
+        lines.push(input_line!(6, "    Hide: ", &self.filter_modal.extension_hide));
 
-        f.render_widget(paragraph, popup_area);
+        let content = Paragraph::new(lines).style(THEME.value);
+        f.render_widget(content, chunks[0]);
+
+        let help = Line::from(vec![
+            Span::styled(" j/k ", THEME.shortcut_key),
+            Span::raw("nav  "),
+            Span::styled("^r ", THEME.shortcut_key),
+            Span::raw("reset  "),
+            Span::styled("^u ", THEME.shortcut_key),
+            Span::raw("clear  "),
+            Span::styled("Tab ", THEME.shortcut_key),
+            Span::raw("sw  "),
+            Span::styled("Esc ", THEME.shortcut_key),
+            Span::raw("close  "),
+            Span::styled("Page 1/2", THEME.secondary),
+        ]);
+        let status = Paragraph::new(help).style(THEME.secondary);
+        f.render_widget(status, chunks[1]);
     }
 
     /// 渲染筛选弹窗的第二页（Checkbox 按钮式）
     fn render_filter_checkbox_page(&self, f: &mut Frame, area: Rect) {
-        let popup_area = Rect::new(
-            (area.width.saturating_sub(70)) / 2,
-            (area.height.saturating_sub(16)) / 2,
-            70,
-            16,
-        );
+        const POPUP_W: u16 = 66;
+        let row_count = 10u16;
+        let popup_w = area.width.min(POPUP_W);
+        let popup_h = row_count.min(area.height.saturating_sub(4));
+        let x = area.x + (area.width.saturating_sub(popup_w)) / 2;
+        let y = area.y + (area.height.saturating_sub(popup_h)) / 2;
+        let popup = Rect::new(x, y, popup_w, popup_h);
 
-        // 清除背景区域
-        f.render_widget(Clear, popup_area);
+        f.render_widget(Clear, popup);
+        let bg = Block::default().style(Style::default().bg(THEME.popup_bg));
+        f.render_widget(bg, popup);
 
-        let mut lines = vec![
-            Line::from(vec![
-                Span::styled("Filter Requests ", THEME.popup_title),
-                Span::styled("Page 2/2", THEME.secondary),
-            ]),
-            Line::from(""),
-        ];
+        let outer = Block::default()
+            .title(" Filter ")
+            .title_style(THEME.popup_title)
+            .borders(Borders::ALL)
+            .border_style(THEME.popup_border);
+        f.render_widget(&outer, popup);
+        let inner = outer.inner(popup);
+
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+
+        let mut lines: Vec<Line> = Vec::new();
 
         let methods = FilterModal::method_options();
         let status_ranges = FilterModal::status_range_options();
+        let mime_list = FilterModal::mime_type_options();
+        const METHODS_PER_ROW: usize = 4;
+        let method_rows = (methods.len() + METHODS_PER_ROW - 1) / METHODS_PER_ROW;
+        const MIME_PER_ROW: usize = 4;
+        let mime_rows = (mime_list.len() + MIME_PER_ROW - 1) / MIME_PER_ROW;
+        const CELL_W: usize = 14;
+        let pad_w = CELL_W - 2;
 
-        // Method 行
-        let mut method_spans = vec![
-            Span::styled("Method:  ", THEME.label),
-        ];
-        for (i, method) in methods.iter().enumerate() {
-            let is_selected = self.filter_modal.selected_methods.contains(&method.to_string());
-            let is_cursor = self.filter_modal.cursor_row == 0 && self.filter_modal.cursor_item == i;
+        let method_all = self.filter_modal.group_all_selected("method");
+        let status_all = self.filter_modal.group_all_selected("status");
+        let mime_all = self.filter_modal.group_all_selected("mime");
 
-            // Toggle 决定文字颜色，光标决定背景色（两者独立）
-            let fg_color = if is_selected {
-                THEME.ansi_green  // toggle: 绿色
+        let default_fg = THEME.value.fg.unwrap_or(Color::White);
+        let ansi_green = THEME.ansi_green;
+
+        // Method rows
+        for r in 0..method_rows {
+            let mut spans: Vec<Span> = if r == 0 {
+                let lbl_st = if method_all { Style::default().fg(THEME.popup_bg).bg(THEME.ansi_green) } else { THEME.label };
+                vec![Span::styled("Method  ", lbl_st)]
             } else {
-                THEME.value.fg.unwrap()  // 未 toggle: 白色
+                vec![Span::styled("        ", THEME.secondary)]
             };
-
-            // 使用比弹窗背景更亮的颜色作为光标背景
-            let bg_color = if is_cursor {
-                THEME.cursor_highlight_bg  // 有光标: 高亮背景
-            } else {
-                THEME.popup_bg  // 无光标: 弹窗背景
-            };
-
-            let modifier = if is_cursor { Modifier::BOLD } else { Modifier::empty() };
-            let style = Style::default().fg(fg_color).bg(bg_color).add_modifier(modifier);
-
-            method_spans.push(Span::styled(format!(" {} ", method), style));
+            for c in 0..METHODS_PER_ROW {
+                let idx = r * METHODS_PER_ROW + c;
+                if idx >= methods.len() { break; }
+                let sel = self.filter_modal.selected_methods.contains(methods[idx]);
+                let cur = self.filter_modal.cursor_row == r && self.filter_modal.cursor_item == c;
+                let bg = if cur { THEME.cursor_highlight_bg } else { THEME.popup_bg };
+                let (fg, bold) = if method_all { if sel { (ansi_green, true) } else { (ansi_green, false) } } else if sel { (ansi_green, false) } else { (default_fg, false) };
+                let mut st = Style::default().fg(fg).bg(bg);
+                if bold { st = st.add_modifier(Modifier::BOLD); }
+                let style = st;
+                spans.push(Span::styled(format!(" {:pad_w$} ", methods[idx], pad_w = pad_w), style));
+            }
+            lines.push(Line::from(spans));
         }
-        lines.push(Line::from(method_spans));
 
-        // Status 行
-        let mut status_spans = vec![
-            Span::styled("Status:  ", THEME.label),
-        ];
-        for (i, range) in status_ranges.iter().enumerate() {
-            let is_selected = self.filter_modal.selected_status_ranges.contains(&range.to_string());
-            let is_cursor = self.filter_modal.cursor_row == 1 && self.filter_modal.cursor_item == i;
-
-            // Toggle 决定文字颜色，光标决定背景色（两者独立）
-            let fg_color = if is_selected {
-                THEME.ansi_green  // toggle: 绿色
-            } else {
-                THEME.value.fg.unwrap()  // 未 toggle: 白色
-            };
-
-            // 使用比弹窗背景更亮的颜色作为光标背景
-            let bg_color = if is_cursor {
-                THEME.cursor_highlight_bg  // 有光标: 高亮背景
-            } else {
-                THEME.popup_bg  // 无光标: 弹窗背景
-            };
-
-            let modifier = if is_cursor { Modifier::BOLD } else { Modifier::empty() };
-            let style = Style::default().fg(fg_color).bg(bg_color).add_modifier(modifier);
-
-            status_spans.push(Span::styled(format!(" {} ", range), style));
+        // Status row
+        let status_row = method_rows;
+        {
+            let lbl_st = if status_all { Style::default().fg(THEME.popup_bg).bg(THEME.ansi_green) } else { THEME.label };
+            let mut spans = vec![Span::styled("Status  ", lbl_st)];
+            for (i, r) in status_ranges.iter().enumerate() {
+                let sel = self.filter_modal.selected_status_ranges.contains(&r.to_string());
+                let cur = self.filter_modal.cursor_row == status_row && self.filter_modal.cursor_item == i;
+                let bg = if cur { THEME.cursor_highlight_bg } else { THEME.popup_bg };
+                let (fg, bold) = if status_all { if sel { (ansi_green, true) } else { (ansi_green, false) } } else if sel { (ansi_green, false) } else { (default_fg, false) };
+                let mut style = Style::default().fg(fg).bg(bg);
+                if bold { style = style.add_modifier(Modifier::BOLD); }
+                spans.push(Span::styled(format!(" {:pad_w$} ", r, pad_w = pad_w), style));
+            }
+            lines.push(Line::from(spans));
         }
-        lines.push(Line::from(status_spans));
 
-        // 静态资源过滤行
-        let is_selected = self.filter_modal.filter_static_resources;
-        let is_cursor = self.filter_modal.cursor_row == 2 && self.filter_modal.cursor_item == 0;
+        // MIME rows
+        for r in 0..mime_rows {
+            let mut spans: Vec<Span> = if r == 0 {
+                let lbl_st = if mime_all { Style::default().fg(THEME.popup_bg).bg(THEME.ansi_green) } else { THEME.label };
+                vec![Span::styled("MIME    ", lbl_st)]
+            } else {
+                vec![Span::styled("        ", THEME.secondary)]
+            };
+            for c in 0..MIME_PER_ROW {
+                let idx = r * MIME_PER_ROW + c;
+                if idx >= mime_list.len() { break; }
+                let sel = self.filter_modal.selected_mime_types.contains(mime_list[idx]);
+                let cur = self.filter_modal.cursor_row == status_row + 1 + r && self.filter_modal.cursor_item == c;
+                let bg = if cur { THEME.cursor_highlight_bg } else { THEME.popup_bg };
+                let (fg, bold) = if mime_all { if sel { (ansi_green, true) } else { (ansi_green, false) } } else if sel { (ansi_green, false) } else { (default_fg, false) };
+                let mut style = Style::default().fg(fg).bg(bg);
+                if bold { style = style.add_modifier(Modifier::BOLD); }
+                spans.push(Span::styled(format!(" {:pad_w$} ", mime_list[idx], pad_w = pad_w), style));
+            }
+            lines.push(Line::from(spans));
+        }
 
-        // Toggle 决定文字颜色，光标决定背景色（两者独立）
-        let static_fg = if is_selected {
-            THEME.ansi_green  // toggle: 绿色
-        } else {
-            THEME.value.fg.unwrap()  // 未 toggle: 白色
-        };
+        let content = Paragraph::new(lines).style(THEME.value);
+        f.render_widget(content, chunks[0]);
 
-        // 使用比弹窗背景更亮的颜色作为光标背景
-        let static_bg = if is_cursor {
-            THEME.cursor_highlight_bg  // 有光标: 高亮背景
-        } else {
-            THEME.popup_bg  // 无光标: 弹窗背景
-        };
-
-        let static_modifier = if is_cursor { Modifier::BOLD } else { Modifier::empty() };
-        let static_style = Style::default().fg(static_fg).bg(static_bg).add_modifier(static_modifier);
-
-        lines.push(Line::from(vec![
-            Span::styled("Static:  ", THEME.label),
-            Span::styled(" Filter Resources ", static_style),
-        ]));
-
-        lines.push(Line::from(""));
-        lines.push(Line::from(""));
-
-        // 帮助行
-        lines.push(Line::from(vec![
-            Span::styled("Tab", THEME.highlight),
-            Span::raw(" - Prev page  "),
-            Span::styled("Enter", THEME.highlight),
-            Span::raw(" - Toggle  "),
-            Span::styled("Esc", THEME.highlight),
-            Span::raw(" - Close"),
-        ]));
-        lines.push(Line::from(vec![
-            Span::styled("Ctrl+h/j", THEME.highlight),
-            Span::raw(" - Row nav  "),
-            Span::styled("Ctrl+k/l", THEME.highlight),
-            Span::raw(" - Item nav"),
-        ]));
-
-        let paragraph = Paragraph::new(lines)
-                .block(
-                    Block::default()
-                        .style(Style::default().bg(THEME.popup_bg))
-                        .title(" Filter ")
-                        .title_style(THEME.popup_title)
-                        .borders(Borders::ALL)
-                        .border_style(THEME.popup_border)
-                )
-            .wrap(Wrap { trim: true });
-
-        f.render_widget(paragraph, popup_area);
+        let help = Line::from(vec![
+            Span::styled(" ^h/j/k/l ", THEME.shortcut_key),
+            Span::raw("nav  "),
+            Span::styled("^a ", THEME.shortcut_key),
+            Span::raw("all  "),
+            Span::styled("Enter ", THEME.shortcut_key),
+            Span::raw("tog  "),
+            Span::styled("Tab ", THEME.shortcut_key),
+            Span::raw("sw  "),
+            Span::styled("Esc ", THEME.shortcut_key),
+            Span::raw("close  "),
+            Span::styled("Page 2/2", THEME.secondary),
+        ]);
+        let status = Paragraph::new(help).style(THEME.secondary);
+        f.render_widget(status, chunks[1]);
     }
 
 }
@@ -1025,9 +1059,12 @@ impl View for HistoryView {
     fn render(&self, f: &mut Frame, area: Rect) {
         self.render_list(f, area);
 
-        // 只显示过滤模态框，详情切换到 Details 视图
         if self.modal == ModalType::Filter {
             self.render_filter_modal(f, area);
+        } else if self.modal == ModalType::Bypass {
+            if let Some(ref modal) = self.bypass_modal {
+                modal.render(f, area);
+            }
         }
     }
 
@@ -1043,10 +1080,21 @@ impl View for HistoryView {
                         self.select_previous();
                     }
                     KeyCode::Char('c') if event.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) => {
-                        // Ctrl+C: 清空所有历史记录
                         self.pending_clear = true;
                     }
                     _ => {}
+                }
+            }
+            ModalType::Bypass => {
+                match event.code {
+                    KeyCode::Esc => {
+                        self.close_modal();
+                    }
+                    _ => {
+                        if let Some(ref mut modal) = self.bypass_modal {
+                            modal.handle_input(&event);
+                        }
+                    }
                 }
             }
             ModalType::Filter => {
@@ -1061,109 +1109,74 @@ impl View for HistoryView {
                         self.filter_modal.cursor_row = 0;
                         self.filter_modal.cursor_item = 0;
                     }
-                    KeyCode::Char(c) => {
-                        if event.modifiers.contains(KeyModifiers::CONTROL) {
-                            // Ctrl 组合键
-                            match c {
-                                'u' => {
-                                    // Ctrl+U 清除当前字段
-                                    match self.filter_modal.current_page {
-                                        0 => {
-                                            // 第一页：清除活动的 line_input
-                                            let active_input = self.filter_modal.get_active_input();
-                                            active_input.handle_key(KeyCode::Char('u'), true, false);
-                                        }
-                                        1 => {
-                                            // 第二页：不执行清除操作
-                                        }
+                    KeyCode::Char(c) if event.modifiers.contains(KeyModifiers::CONTROL) => {
+                        match c {
+                            'u' => {
+                                if self.filter_modal.current_page == 0 {
+                                    let active = self.filter_modal.get_active_input();
+                                    active.handle_key(KeyCode::Char('u'), true, false);
+                                }
+                            }
+                            'h' => {
+                                if self.filter_modal.current_page == 1 && self.filter_modal.cursor_item > 0 {
+                                    self.filter_modal.cursor_item -= 1;
+                                }
+                            }
+                            'j' => {
+                                if self.filter_modal.current_page == 0 {
+                                    self.filter_modal.navigate_fields('j');
+                                } else {
+                                    let max = self.filter_modal.max_checkbox_row();
+                                    if self.filter_modal.cursor_row < max {
+                                        self.filter_modal.cursor_row += 1;
+                                        self.filter_modal.cursor_item = 0;
+                                    }
+                                }
+                            }
+                            'k' => {
+                                if self.filter_modal.current_page == 0 {
+                                    self.filter_modal.navigate_fields('k');
+                                } else if self.filter_modal.cursor_row > 0 {
+                                    self.filter_modal.cursor_row -= 1;
+                                    self.filter_modal.cursor_item = 0;
+                                }
+                            }
+                            'l' => {
+                                if self.filter_modal.current_page == 1 {
+                                    let max = self.filter_modal.get_row_item_count(self.filter_modal.cursor_row).saturating_sub(1);
+                                    if self.filter_modal.cursor_item < max {
+                                        self.filter_modal.cursor_item += 1;
+                                    }
+                                }
+                            }
+                            'r' => {
+                                if self.filter_modal.current_page == 0 {
+                                    match self.filter_modal.active_field {
+                                        5 => self.filter_modal.extension_show.buffer = "asp,aspx,jsp,php".to_string(),
+                                        6 => self.filter_modal.extension_hide.buffer = "png,ico,css,woff,woff2,ttf,svg".to_string(),
                                         _ => {}
                                     }
                                 }
-                                'h' => {
-                                    // Ctrl+h - 切换到上一个字段或向左移动项
-                                    if self.filter_modal.current_page == 0 {
-                                        // 第一页：切换字段
-                                        self.filter_modal.navigate_fields('h');
-                                    } else {
-                                        // 第二页：在checkbox之间切换
-                                        if self.filter_modal.cursor_item > 0 {
-                                            self.filter_modal.cursor_item -= 1;
-                                        }
-                                    }
-                                }
-                                'j' => {
-                                    // Ctrl+j - 切换到下一个字段或向下移动行
-                                    if self.filter_modal.current_page == 0 {
-                                        // 第一页：切换字段
-                                        self.filter_modal.navigate_fields('j');
-                                    } else {
-                                        // 第二页：向下移动行
-                                        if self.filter_modal.cursor_row < 2 {
-                                            self.filter_modal.cursor_row += 1;
-                                            self.filter_modal.cursor_item = 0;
-                                        }
-                                    }
-                                }
-                                'k' => {
-                                    // Ctrl+k - 切换到上一个字段或向上移动行
-                                    if self.filter_modal.current_page == 0 {
-                                        // 第一页：切换字段
-                                        self.filter_modal.navigate_fields('k');
-                                    } else {
-                                        // 第二页：向上移动行
-                                        if self.filter_modal.cursor_row > 0 {
-                                            self.filter_modal.cursor_row -= 1;
-                                            self.filter_modal.cursor_item = 0;
-                                        }
-                                    }
-                                }
-                                'l' => {
-                                    // Ctrl+l - 在 Size 字段内向右移动（Min -> Max）
-                                    match self.filter_modal.current_page {
-                                        0 => {
-                                            // 第一页：调用 navigate_fields
-                                            self.filter_modal.navigate_fields('l');
-                                        }
-                                        1 => {
-                                            // 第二页：在checkbox之间切换
-                                            let max_item = self.filter_modal.get_row_item_count(self.filter_modal.cursor_row).saturating_sub(1);
-                                            if self.filter_modal.cursor_item < max_item {
-                                                self.filter_modal.cursor_item += 1;
-                                            }
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                                _ => {}
                             }
-                        } else {
-                            // 普通字符输入（仅第一页）
-                            if self.filter_modal.current_page == 0 {
-                                // 使用活动的 line_input 处理字符输入
-                                let active_input = self.filter_modal.get_active_input();
-                                active_input.handle_key(KeyCode::Char(c), false, false);
+                            'a' => {
+                                if self.filter_modal.current_page == 1 {
+                                    self.filter_modal.toggle_select_all();
+                                }
                             }
-                        }
-                    }
-                    KeyCode::Backspace => {
-                        if self.filter_modal.current_page == 0 {
-                            let active_input = self.filter_modal.get_active_input();
-                            active_input.handle_key(KeyCode::Backspace, false, false);
-                        }
-                    }
-                    KeyCode::Delete => {
-                        if self.filter_modal.current_page == 0 {
-                            let active_input = self.filter_modal.get_active_input();
-                            active_input.handle_key(KeyCode::Delete, false, false);
+                            _ => {}
                         }
                     }
                     KeyCode::Enter => {
-                        // 在第二页，Enter 切换当前 Checkbox
                         if self.filter_modal.current_page == 1 {
                             self.filter_modal.toggle_current_item();
                         }
                     }
-                    _ => {}
+                    _ => {
+                        if self.filter_modal.current_page == 0 {
+                            let active = self.filter_modal.get_active_input();
+                            active.handle_key(event.code, false, false);
+                        }
+                    }
                 }
             }
 
@@ -1173,5 +1186,30 @@ impl View for HistoryView {
 
     fn name(&self) -> &str {
         "History"
+    }
+
+    fn help_entries(&self) -> Vec<(String, String)> {
+        match self.modal {
+            ModalType::None => vec![
+                ("j/↓".into(),     "Navigate down".into()),
+                ("k/↑".into(),     "Navigate up".into()),
+                ("Enter".into(),   "View Details".into()),
+                ("Space+r".into(), "Send to Replay".into()),
+                ("^C".into(),      "Clear history".into()),
+                ("Space+f".into(), "Open filter".into()),
+                ("Space+p".into(), "Bypass hosts".into()),
+            ],
+            ModalType::Filter => vec![
+                ("Esc".into(),  "Close filter".into()),
+                ("Tab".into(),  "Toggle page".into()),
+                ("Enter".into(),"Toggle checkbox".into()),
+            ],
+            ModalType::Bypass => vec![
+                ("Esc".into(),     "Close".into()),
+                ("Ctrl+j/k".into(),"Navigate".into()),
+                ("Enter".into(),   "Toggle/Add".into()),
+                ("Bksp".into(),    "Delete entry".into()),
+            ],
+        }
     }
 }

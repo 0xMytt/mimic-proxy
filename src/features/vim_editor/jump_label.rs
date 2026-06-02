@@ -66,7 +66,7 @@ impl VimEditor {
 
         let visible_start = self.scroll_row;
         let visible_end = (self.scroll_row + self.viewport_height.load(std::sync::atomic::Ordering::Relaxed))
-            .min(self.content.len());
+            .min(self.content.len_lines());
 
         let cursor_row = self.cursor_row;
         let cursor_col = self.cursor_col;
@@ -77,7 +77,7 @@ impl VimEditor {
         let mut rev_col = cursor_col;
 
         if cursor_row < visible_end {
-            let line = &self.content[cursor_row];
+            let line = self.content.line(cursor_row);
             let chars: Vec<char> = line.chars().collect();
             if cursor_col < chars.len() && word_utils::is_short_word_char(chars[cursor_col]) {
                 while fwd_col < chars.len() && word_utils::is_short_word_char(chars[fwd_col]) {
@@ -95,7 +95,7 @@ impl VimEditor {
                     break;
                 }
                 let word_end = word_utils::find_word_end(&self.content, fwd_row, fwd_col);
-                let line_len = self.content.get(fwd_row).map(|l| l.chars().count()).unwrap_or(0);
+                let line_len = if fwd_row < self.content.len_lines() { self.content.line(fwd_row).chars().count() } else { 0 };
 
                 if word_end > fwd_col && word_end <= line_len {
                     fwd_col = word_end;
@@ -154,7 +154,7 @@ impl VimEditor {
                             rev_col = wc - 1;
                         } else if wr > visible_start {
                             rev_row = wr - 1;
-                            rev_col = self.content.get(rev_row).map(|l| l.chars().count()).unwrap_or(0);
+                            rev_col = if rev_row < self.content.len_lines() { self.content.line(rev_row).chars().count() } else { 0 };
                         } else {
                             has_more_rev = false;
                         }

@@ -13,6 +13,7 @@ pub enum LeaderCombo {
     Replay,
     Filter,
     ToggleDisplayMode,
+    Bypass,
 }
 
 /// Leader 处理结果
@@ -111,6 +112,9 @@ fn resolve_combo(key: &KeyEvent, current_view: ViewType) -> LeaderResult {
             }
             _ => LeaderResult::Discarded,
         },
+        KeyCode::Char('p') if current_view == ViewType::History => {
+            LeaderResult::Combo(LeaderCombo::Bypass)
+        }
         KeyCode::Char('s')
             if matches!(current_view, ViewType::Details | ViewType::Intercept | ViewType::Replay) =>
         {

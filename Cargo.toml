@@ -48,12 +48,6 @@ html-escape = "0.2.13"
 hex = "0.4.3"
 percent-encoding = "2.3.2"
 
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = [
-    "ApplicationModel_DataTransfer",
-    "Foundation",
-    "Foundation_Collections",
-]}
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-core = "0.1"
@@ -74,11 +68,23 @@ tree-sitter-xml = "0.7"
 tree-sitter-html = "0.23"
 tree-sitter-graphql = "0.1"
 tree-sitter-http = { path = "vendor/http_grammar" }
+quick-xml = "0.36"
 moka = { version = "0.12", features = ["sync"] }
 once_cell = "1.21"
+ropey = "1.6"
 
-[build-dependencies]
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "ApplicationModel_DataTransfer",
+    "Foundation",
+    "Foundation_Collections",
+]}
+
+[target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
+
+[dev-dependencies]
+ratatui = "0.27"
 
 # 所有 examples/ 下的 .rs 文件会被 Cargo 自动发现
 # 使用 cargo run --example <name> 即可运行

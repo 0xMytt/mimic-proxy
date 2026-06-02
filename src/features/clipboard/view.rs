@@ -1,10 +1,10 @@
 //! 剪切板弹出面板
 
 use ratatui::{
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
-    text::{Line, Span, Text},
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Tabs},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, List, ListItem, Paragraph},
     Frame,
 };
 use crossterm::event::{KeyEvent, KeyCode};
@@ -147,46 +147,26 @@ pub fn render_clipboard(f: &mut Frame, area: Rect, view: &ClipboardView) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // 激活内容
-            Constraint::Min(1),    // 下栏：Tabs + 列表
-            Constraint::Length(1), // 帮助栏
+            Constraint::Length(2), // 激活内容 + 分割线
+            Constraint::Min(1),    // 列表
+            Constraint::Length(1), // 状态栏
         ])
         .split(inner);
 
-    // 上栏：激活内容（红色 fg）
+    // 上栏：激活内容（红色 fg，仅一行），底部带分割线
     let active_body = if mgr.active.is_empty() {
         Span::styled("(empty)", THEME.hex_ascii_dot)
     } else {
         let s: String = mgr.active.chars().take(iw.saturating_sub(2)).collect();
         Span::styled(s, Style::default().fg(THEME.ansi_red).add_modifier(Modifier::BOLD))
     };
-    let active_para = Paragraph::new(Text::from(vec![
-        Line::from(Span::styled(" Active (p/P to paste) ", THEME.popup_title)),
-        Line::from(""),
-        Line::from(active_body),
-    ]))
-    .style(THEME.value);
+    let active_para = Paragraph::new(Line::from(active_body))
+        .alignment(Alignment::Center)
+        .block(Block::default().borders(Borders::BOTTOM).border_style(THEME.popup_border))
+        .style(THEME.value);
     f.render_widget(active_para, chunks[0]);
 
-    // 下栏：Tabs + 列表（tabs 在列表顶部，视觉上是一体的）
-    let bottom_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(2), // Tabs 行
-            Constraint::Min(1),    // 列表
-        ])
-        .split(chunks[1]);
-
-    let tab_index = match view.tab {
-        ClipboardTab::History => 0,
-        ClipboardTab::System => 1,
-    };
-    let tabs = Tabs::new(vec![" History ", " System "])
-        .select(tab_index)
-        .block(Block::default().borders(Borders::BOTTOM).border_style(THEME.popup_border))
-        .highlight_style(Style::default().bg(THEME.selection_bg));
-    f.render_widget(tabs, bottom_chunks[0]);
-
+    // 列表
     let items: Vec<ListItem> = match view.tab {
         ClipboardTab::History => {
             if mgr.history.is_empty() {
@@ -215,9 +195,13 @@ pub fn render_clipboard(f: &mut Frame, area: Rect, view: &ClipboardView) {
     let mut list_state = ratatui::widgets::ListState::default();
     list_state.select(if items.is_empty() { None } else { Some(view.selected.min(items.len() - 1)) });
     let list = List::new(items).highlight_style(THEME.highlight);
-    f.render_stateful_widget(list, bottom_chunks[1], &mut list_state);
+    f.render_stateful_widget(list, chunks[1], &mut list_state);
 
-    // 帮助栏
+    // 状态栏：左侧帮助键，右侧当前栏位
+    let tab_label = match view.tab {
+        ClipboardTab::History => " History ",
+        ClipboardTab::System => " System ",
+    };
     let help_line = Line::from(vec![
         Span::styled(" j/k ", THEME.shortcut_key),
         Span::raw("nav  "),
@@ -225,11 +209,11 @@ pub fn render_clipboard(f: &mut Frame, area: Rect, view: &ClipboardView) {
         Span::raw("sw  "),
         Span::styled("Enter ", THEME.shortcut_key),
         Span::raw("activate  "),
-        Span::styled("p/P ", THEME.shortcut_key),
-        Span::raw("paste  "),
         Span::styled("Esc ", THEME.shortcut_key),
         Span::raw("close"),
+        Span::raw("  "),
+        Span::styled(tab_label, THEME.title),
     ]);
-    let help_para = Paragraph::new(help_line).style(THEME.secondary);
-    f.render_widget(help_para, chunks[2]);
+    let status_para = Paragraph::new(help_line).style(THEME.secondary);
+    f.render_widget(status_para, chunks[2]);
 }

@@ -1,3 +1,4 @@
+use ropey::Rope;
 use super::range::{total_chars_with_newlines, Direction, Range};
 
 const PAIRS: [(char, char); 13] = [
@@ -24,14 +25,15 @@ pub fn get_pair(ch: char) -> (char, char) {
         .unwrap_or((ch, ch))
 }
 
-fn content_char(content: &[String], offset: usize) -> Option<char> {
+fn content_char(content: &Rope, offset: usize) -> Option<char> {
     let total = total_chars_with_newlines(content);
     if offset >= total {
         return None;
     }
     let mut remaining = offset;
-    for line in content.iter() {
-        let line_len = line.chars().count();
+    for i in 0..content.len_lines() {
+        let line = content.line(i);
+        let line_len = line.len_chars();
         if remaining < line_len {
             return line.chars().nth(remaining);
         }
@@ -46,7 +48,7 @@ fn content_char(content: &[String], offset: usize) -> Option<char> {
 
 /// 从 pos 向前（左）查找第 n 个 open 字符，考虑嵌套深度
 fn find_nth_open_pair(
-    content: &[String],
+    content: &Rope,
     open: char,
     close: char,
     mut pos: usize,
@@ -84,7 +86,7 @@ fn find_nth_open_pair(
 
 /// 从 pos 向后（右）查找第 n 个 close 字符，考虑嵌套深度
 fn find_nth_close_pair(
-    content: &[String],
+    content: &Rope,
     open: char,
     close: char,
     mut pos: usize,
@@ -121,7 +123,7 @@ fn find_nth_close_pair(
 }
 
 /// 从 pos 向前（左）查找第 n 个指定字符（用于同字符成对，如引号）
-fn find_nth_char_backward(content: &[String], ch: char, pos: usize, n: usize) -> Option<usize> {
+fn find_nth_char_backward(content: &Rope, ch: char, pos: usize, n: usize) -> Option<usize> {
     let mut count = 0usize;
     for i in (0..pos).rev() {
         if content_char(content, i)? == ch {
@@ -135,7 +137,7 @@ fn find_nth_char_backward(content: &[String], ch: char, pos: usize, n: usize) ->
 }
 
 /// 从 pos 向后（右）查找第 n 个指定字符（用于同字符成对，如引号）
-fn find_nth_char_forward(content: &[String], ch: char, pos: usize, n: usize) -> Option<usize> {
+fn find_nth_char_forward(content: &Rope, ch: char, pos: usize, n: usize) -> Option<usize> {
     let total = total_chars_with_newlines(content);
     let mut count = 0usize;
     for i in pos..total {
@@ -151,7 +153,7 @@ fn find_nth_char_forward(content: &[String], ch: char, pos: usize, n: usize) -> 
 
 /// 查找光标附近第 n 对成对符号的位置（考虑嵌套深度）
 pub fn find_nth_pairs_pos(
-    content: &[String],
+    content: &Rope,
     ch: char,
     range: Range,
     n: usize,

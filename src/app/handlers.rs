@@ -54,6 +54,7 @@ impl TuiApp {
             AppEvent::Proxy(e) => self.handle_proxy_event(e).await,
             AppEvent::Terminal(e) => self.handle_terminal_event(e).await,
             AppEvent::History(e) => self.handle_history_event(e).await,
+            AppEvent::Help(_) => Ok(()),
         }
     }
 
@@ -69,16 +70,12 @@ impl TuiApp {
             }
             crate::shared::infrastructure::events::ProxyEvent::RequestCaptured { id, method, url } => {
                 self.logger.debug(&ctx, format_args!("Request captured: {} {} ({})", method, url, id));
-                if let Ok(mut view) = self.history_view.try_write() {
-                    view.refresh_cache().await;
-                }
             }
             crate::shared::infrastructure::events::ProxyEvent::RequestIntercepted { id } => {
                 self.logger.info(&ctx, format_args!("Request intercepted: {}", id));
             }
             crate::shared::infrastructure::events::ProxyEvent::InterceptStateChanged { enabled } => {
                 self.logger.info(&ctx, format_args!("Intercept state: {}", if *enabled { "enabled" } else { "disabled" }));
-                *self.intercept_enabled_cache.write().await = *enabled;
             }
         }
 
@@ -112,27 +109,15 @@ impl TuiApp {
         match event {
             crate::shared::infrastructure::events::HistoryEvent::EntryAdded { id } => {
                 self.logger.debug(&ctx, format_args!("History entry added: {}", id));
-                if let Ok(mut view) = self.history_view.try_write() {
-                    view.refresh_cache().await;
-                }
             }
             crate::shared::infrastructure::events::HistoryEvent::EntryUpdated { id } => {
                 self.logger.debug(&ctx, format_args!("History entry updated: {}", id));
-                if let Ok(mut view) = self.history_view.try_write() {
-                    view.refresh_cache().await;
-                }
             }
             crate::shared::infrastructure::events::HistoryEvent::EntryRemoved { id } => {
                 self.logger.debug(&ctx, format_args!("History entry removed: {}", id));
-                if let Ok(mut view) = self.history_view.try_write() {
-                    view.refresh_cache().await;
-                }
             }
             crate::shared::infrastructure::events::HistoryEvent::Cleared => {
                 self.logger.info(&ctx, format_args!("History cleared"));
-                if let Ok(mut view) = self.history_view.try_write() {
-                    view.refresh_cache().await;
-                }
             }
         }
 

@@ -1,176 +1,223 @@
-# mimic - HTTP Proxy TUI Tool
+# MimicProxy - HTTP Proxy TUI Tool
 
 A BurpSuite-like HTTP proxy tool with a Terminal User Interface (TUI).
 
+[中文文档](README_zh.md)
+
 ## Features
 
-- **HTTP/HTTPS Proxy**: Intercept and inspect HTTP traffic
-- **History Tracking**: View all captured requests in a list
+- **HTTP/HTTPS Proxy**: Intercept and inspect HTTP traffic with TLS MITM support
+- **History Tracking**: View all captured requests with advanced filtering
 - **Intercept Mode**: Manually inspect and modify requests before forwarding
-- **Request Replay**: Construct and send modified requests
+- **Request Replay**: Construct and send modified requests with Vim-style editor
 - **Embedded Terminal**: Quick terminal access without leaving the tool
+- **Vim-Style Editor**: Full Vim keybindings for editing HTTP requests
+- **HTTP Syntax Highlighting**: Syntax-aware editing with tree-sitter
+- **Bypass Hosts**: Configure hosts to bypass interception
 
-## View Design Preview
+## Quick Start
 
-You can preview the view design by running the example:
-
-```bash
-cargo run --example preview_views
-```
-
-### View Overview
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│  mimic - HTTP Proxy                     [Intercept: OFF] [Term] │
-├─────────────────────────────────────────────────────────────────┤
-│ ┌─────────────┬───────────────────────────────────────────────┐ │
-│ │ History     │  Active View (varies by selection)            │ │
-│ │             │                                               │ │
-│ │ ▶ GET /api  │  - Request/Response Details                  │ │
-│ │ ▶ POST /log │  - Intercepted Request                        │ │
-│ │   GET /js   │  - Request Builder                            │ │
-│ │   GET /css  │  - Embedded Terminal                           │ │
-│ │             │                                               │ │
-│ └─────────────┴───────────────────────────────────────────────┘ │
-│ ┌─────────────────────────────────────────────────────────────┐ │
-│ │ [i]Intercept [t]Terminal [r]Replay [q]Quit [Space]Proxy    │ │
-│ └─────────────────────────────────────────────────────────────┘ │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Views
-
-1. **HistoryView** (左侧列表)
-   - 颜色编码方法: GET=绿色, POST=黄色, DELETE=红色
-   - 状态码颜色: 2xx=绿色, 3xx=黄色, 4xx=红色, 5xx=紫色
-   - 支持过滤、上下导航
-
-2. **DetailsView** (详情页)
-   - 分页显示请求/响应 (Tab切换)
-   - 完整 headers 和 body
-   - 支持滚动查看长内容
-
-3. **InterceptView** (拦截页)
-   - 显示被拦截的请求
-   - 操作选项: Forward (f), Drop (d), Edit (e)
-   - 可直接编辑请求内容
-
-4. **ReplayView** (重放页)
-   - 字段编辑: Method, URL, Headers, Body
-   - 帮助面板显示快捷键
-   - 发送修改后的请求
-
-5. **TerminalView** (终端页)
-   - 内嵌 PTY 终端
-   - 命令流量自动被捕获
-   - 支持滚动查看输出
-
-## Keyboard Shortcuts
-
-### Global
-| Key | Action |
-|-----|--------|
-| `i` | Toggle intercept mode |
-| `t` | Open/close terminal |
-| `r` | Open replay view |
-| `q` | Quit |
-| `Space` | Toggle proxy |
-| `Esc` | Return to history |
-| `Enter` | View details |
-| `↑/↓` | Navigate history |
-
-### Details View
-| Key | Action |
-|-----|--------|
-| `Tab` | Switch request/response |
-| `↑/↓` | Scroll content |
-
-### Intercept View
-| Key | Action |
-|-----|--------|
-| `f` | Forward request |
-| `d` | Drop request |
-| `e` | Edit request |
-| `←/→` | Select action |
-
-### Replay View
-| Key | Action |
-|-----|--------|
-| `e` | Edit current field |
-| `Enter` | Send request |
-| `Tab` | Next field |
-| `?` | Toggle help |
-
-### Terminal View
-| Key | Action |
-|-----|--------|
-| `s` | Start terminal |
-| `q` | Stop terminal |
-| `Ctrl+C` | Force stop |
-| `?` | Toggle help |
-
-## Building
+### Build
 
 ```bash
 cargo build --release
 ```
 
-## Running
+### Run
 
 ```bash
+# Basic usage (default port 18080)
 cargo run --release
+
+# Custom port
+cargo run --release -- --port 8080
+
+# Enable debug logging
+cargo run --release -- --debug
+
+# Export CA certificate for HTTPS interception
+cargo run --release -- --export-ca ca-cert.pem
 ```
 
-## Project Structure
+### Configure Browser
+
+Set your browser to use proxy: `127.0.0.1:18080`
+
+For HTTPS interception, install the CA certificate:
+1. Export: `cargo run --release -- --export-ca ca-cert.pem`
+2. Install to "Trusted Root Certification Authorities"
+
+## Views
+
+The application consists of 7 main views:
+
+| View | Key | Description |
+|------|-----|-------------|
+| History | `1` | Captured HTTP requests list |
+| Details | `2` | Request/response details |
+| Intercept | `3` | Intercepted requests for inspection |
+| Replay | `4` | Request builder and sender |
+| Terminal | `5` | Embedded PTY terminal |
+| Logs | `6` | Application logs |
+| Help | `7` | Keybindings reference |
+
+## Keyboard Shortcuts
+
+### Global Shortcuts
+
+| Key | Action |
+|-----|--------|
+| `Space+1-7` | Switch to view |
+| `Ctrl+Tab` | Cycle through views |
+| `Space+i` | Toggle intercept mode |
+| `Space+f` | Open filter (History view) |
+| `Space+p` | Edit bypass hosts |
+| `Space+r` | Send to replay |
+| `Space+?` | Show help |
+| `q` | Quit (with confirmation) |
+
+### History View
+
+| Key | Action |
+|-----|--------|
+| `j/k` or `↑/↓` | Navigate |
+| `Enter` | View details |
+| `Space+f` | Open filter |
+| `Space+p` | Bypass hosts |
+| `Ctrl+C` | Clear history |
+
+### Vim Editor (Details/Replay/Intercept)
+
+| Mode | Key | Action |
+|------|-----|--------|
+| Normal | `h/j/k/l` | Navigate |
+| Normal | `i/I` | Insert mode |
+| Normal | `a/A` | Append mode |
+| Normal | `v` | Visual mode |
+| Normal | `c` | Change |
+| Normal | `d` | Delete |
+| Normal | `y` | Yank (copy) |
+| Normal | `p` | Paste |
+| Normal | `u` | Undo |
+| Normal | `Ctrl+r` | Redo |
+| Normal | `:` | Command mode |
+| Normal | `/` | Search |
+| Insert | `Esc` | Return to normal |
+| Visual | `o/O` | Toggle anchor |
+| Command | `Enter` | Execute |
+
+### Intercept View
+
+| Key | Action |
+|-----|--------|
+| `f` | Forward request |
+| `d` | Drop request |
+| `e` | Edit before forwarding |
+| `Ctrl+r` | Send to replay |
+
+### Terminal View
+
+| Key | Action |
+|-----|--------|
+| `s` | Start terminal |
+| `q` | Stop terminal |
+
+## Architecture
+
+The project follows a three-layer architecture:
 
 ```
-mimic/
-├── src/
-│   ├── main.rs              # Entry point
-│   ├── lib.rs               # Library exports
-│   ├── proxy/               # HTTP proxy core
-│   │   ├── listener.rs      # Socket listener
-│   │   ├── handler.rs       # Request handler
-│   │   ├── tls.rs           # HTTPS/TLS support
-│   │   └── intercept.rs     # Intercept control logic
-│   ├── tui/                 # Terminal UI
-│   │   ├── app.rs           # Application state & main loop
-│   │   ├── ui.rs            # UI rendering
-│   │   ├── events.rs        # Event handling
-│   │   ├── views/           # UI views
-│   │   │   ├── history.rs   # History list view
-│   │   │   ├── details.rs   # Request/response details
-│   │   │   ├── intercept.rs # Intercept view
-│   │   │   ├── replay.rs    # Request builder
-│   │   │   └── terminal.rs  # Embedded terminal
-│   │   └── widgets/
-│   │       └── editor.rs    # HTTP request editor widget
-│   ├── history/             # Request history storage
-│   │   ├── entry.rs         # History entry structure
-│   │   └── store.rs         # In-memory storage
-│   ├── replay/              # Request replay functionality
-│   │   ├── builder.rs       # Request builder
-│   │   └── sender.rs        # Request sender
-│   ├── terminal/            # Embedded terminal
-│   │   ├── emulator.rs      # Terminal emulator
-│   │   └── pty.rs           # PTY session management
-│   └── shared/              # Shared types
-│       ├── message.rs       # Proxy-TUI communication
-│       └── intercept_state.rs # Intercept state management
-├── examples/
-│   └── preview_views.rs     # View design preview
-└── Cargo.toml
+Presentation Layer (UI)
+    ↓
+Service Layer (Business Logic)
+    ↓
+Data Access Layer (Persistence)
 ```
 
-## Current Status
+### Directory Structure
 
-- ✅ Framework complete
-- ✅ All views implemented with rendering logic
-- ✅ View design finalized
-- ⏳ HTTP proxy logic (TODO)
-- ⏳ HTTPS/TLS support (TODO)
-- ⏳ Embedded PTY terminal (TODO)
+```
+src/
+├── main.rs                    # Entry point
+├── app/                       # TUI application
+│   ├── app.rs                # Main loop and orchestration
+│   ├── event.rs              # Event handling
+│   ├── handlers.rs           # UI event handlers
+│   ├── leader.rs             # Leader key engine
+│   ├── render.rs             # Render coordination
+│   └── input_reader.rs       # Input event stream
+├── features/                 # Feature modules
+│   ├── clipboard/            # Clipboard integration
+│   ├── codec/                # Text encoding/decoding
+│   ├── details/              # Request/response details view
+│   ├── help/                 # Help system
+│   ├── history/              # Request history
+│   ├── intercept/            # Request interception
+│   ├── logs/                 # Logging view
+│   ├── proxy/                # HTTP proxy service
+│   ├── replay/               # Request replay
+│   ├── terminal_view/        # Embedded terminal
+│   └── vim_editor/           # Vim-style text editor
+├── shared/                   # Shared utilities
+│   ├── http_utils/           # HTTP parsing/rendering
+│   ├── infrastructure/       # Core infrastructure
+│   │   ├── events/          # Event bus
+│   │   ├── logging/         # Logging system
+│   │   ├── proxy_engine/    # MITM proxy engine
+│   │   ├── theme/           # Color themes
+│   │   └── view.rs          # View trait
+│   ├── models/              # Data models
+│   └── repository/          # Data access layer
+└── docs/                    # Documentation
+```
+
+## Command Line Options
+
+| Option | Description |
+|--------|-------------|
+| `--debug` | Enable DEBUG level logging |
+| `--log-path[=FILE]` | Log to file (default: mimic.log) |
+| `--new-ca` | Regenerate CA certificate |
+| `--export-ca PATH` | Export CA certificate to file |
+| `--show-ca` | Display CA certificate info |
+| `--port PORT` | Specify proxy port (default: 18080) |
+| `--auto-format` | Enable auto-formatting in Replay view |
+
+## HTTP Syntax Highlighting
+
+The Vim editor supports HTTP syntax highlighting powered by tree-sitter:
+- HTTP methods highlighted in colors
+- Headers with proper syntax
+- Body content based on Content-Type
+- URL path and query string highlighting
+
+## Filtering
+
+History view supports advanced filtering:
+- **Text filter**: Search URL, path, method
+- **Host filter**: Filter by host (comma-separated OR)
+- **Params filter**: Filter query parameters
+- **Size filter**: Min/Max response size
+- **Method filter**: Checkbox selection (GET, POST, etc.)
+- **Status filter**: By status range (2xx, 3xx, 4xx, 5xx)
+- **MIME filter**: By content type (HTML, Script, Images, etc.)
+- **Extension filter**: Show/hide by file extension
+
+## Bypass Hosts
+
+Configure hosts to bypass interception:
+- Press `Space+p` in History view
+- Add glob patterns like `*.google.com`
+- Toggle active/inactive for each entry
+
+## Technology Stack
+
+- **UI Framework**: ratatui 0.27
+- **HTTP**: hyper with HTTP/2 support
+- **TLS/MITM**: rustls with dynamic cert generation
+- **Syntax**: tree-sitter for HTTP parsing
+- **Terminal**: portable-pty for embedded terminal
+- **Async Runtime**: tokio
 
 ## License
 

@@ -66,6 +66,32 @@ pub struct LineInput {
 }
 
 impl LineInput {
+    /// Convert character position to byte position in a string
+    fn char_to_byte(s: &str, char_pos: usize) -> usize {
+        s.chars().take(char_pos).map(|c| c.len_utf8()).sum()
+    }
+
+    /// Get the number of characters in the buffer
+    fn char_len(&self) -> usize {
+        self.buffer.chars().count()
+    }
+
+    /// Split display_text at cursor into (before, cursor_char, after)
+    pub fn split_at_cursor(&self) -> (&str, Option<char>, &str) {
+        let text = &self.buffer;
+        let char_pos = self.cursor.min(text.chars().count());
+        let byte_pos = Self::char_to_byte(text, char_pos);
+        let (before, rest) = text.split_at(byte_pos);
+        let cursor_char = rest.chars().next();
+        let after = if cursor_char.is_some() {
+            let cursor_byte_len = cursor_char.unwrap().len_utf8();
+            &rest[cursor_byte_len..]
+        } else {
+            ""
+        };
+        (before, cursor_char, after)
+    }
+
     /// Create a new line input state
     pub fn new(mode: LineEditMode) -> Self {
         Self {
@@ -126,8 +152,9 @@ impl LineInput {
 
     /// Get the actual input text (without prompt)
     pub fn input_text(&self) -> &str {
-        if self.mode.show_prompt_in_buffer() && self.buffer.len() > 1 {
-            &self.buffer[1..]
+        if self.mode.show_prompt_in_buffer() && self.char_len() > 1 {
+            let byte_start = Self::char_to_byte(&self.buffer, 1);
+            &self.buffer[byte_start..]
         } else {
             &self.buffer
         }
@@ -160,24 +187,49 @@ impl LineInput {
                 return true;
             }
             KeyCode::Backspace => {
-                if self.cursor > 0 {
-                    self.buffer.remove(self.cursor - 1);
+                let min_cursor = if self.mode.show_prompt_in_buffer() { 1 } else { 0 };
+                if self.cursor > min_cursor {
+                    let byte_pos = Self::char_to_byte(&self.buffer, self.cursor - 1);
+                    self.buffer.remove(byte_pos);
                     self.cursor -= 1;
                 }
                 self.history_index = None;
                 return true;
             }
             KeyCode::Delete => {
-                if self.cursor < self.buffer.len() {
-                    self.buffer.remove(self.cursor);
+                if self.cursor < self.char_len() {
+                    let byte_pos = Self::char_to_byte(&self.buffer, self.cursor);
+                    self.buffer.remove(byte_pos);
                 }
                 self.history_index = None;
                 return true;
             }
             KeyCode::Char(c) => {
-                self.buffer.insert(self.cursor, c);
+                let byte_pos = Self::char_to_byte(&self.buffer, self.cursor);
+                self.buffer.insert(byte_pos, c);
                 self.cursor += 1;
                 self.history_index = None;
+                return true;
+            }
+            KeyCode::Left => {
+                let min = if self.mode.show_prompt_in_buffer() { 1 } else { 0 };
+                if self.cursor > min {
+                    self.cursor -= 1;
+                }
+                return true;
+            }
+            KeyCode::Right => {
+                if self.cursor < self.char_len() {
+                    self.cursor += 1;
+                }
+                return true;
+            }
+            KeyCode::Home => {
+                self.cursor = if self.mode.show_prompt_in_buffer() { 1 } else { 0 };
+                return true;
+            }
+            KeyCode::End => {
+                self.cursor = self.char_len();
                 return true;
             }
             KeyCode::Up => {
@@ -197,7 +249,7 @@ impl LineInput {
                 if self.mode.show_prompt_in_buffer() {
                     self.buffer = format!("{}{}", self.mode.prompt(), self.history[idx]);
                 }
-                self.cursor = self.buffer.len();
+                self.cursor = self.char_len();
                 return true;
             }
             KeyCode::Down => {
@@ -212,7 +264,7 @@ impl LineInput {
                         if self.mode.show_prompt_in_buffer() {
                             self.buffer = format!("{}{}", self.mode.prompt(), self.history[new_idx]);
                         }
-                        self.cursor = self.buffer.len();
+                        self.cursor = self.char_len();
                     } else {
                         self.history_index = None;
                         self.buffer.clear();
@@ -221,18 +273,6 @@ impl LineInput {
                         }
                         self.cursor = 1;
                     }
-                }
-                return true;
-            }
-            KeyCode::Left => {
-                if self.cursor > 0 {
-                    self.cursor -= 1;
-                }
-                return true;
-            }
-            KeyCode::Right => {
-                if self.cursor < self.buffer.len() {
-                    self.cursor += 1;
                 }
                 return true;
             }

@@ -109,6 +109,18 @@ impl TuiApp {
             }
         }
 
+        // 帮助弹窗：Esc 关闭，所有键不穿透
+        if self.help_popup.read().await.is_some() {
+            if event.code == KeyCode::Esc {
+                let _ = self.event_bus.publish(
+                    crate::shared::infrastructure::AppEvent::Help(
+                        crate::shared::infrastructure::HelpEvent::DismissPopup
+                    )
+                );
+            }
+            return Ok(());
+        }
+
         let ctrl_pressed = event.modifiers.contains(KeyModifiers::CONTROL);
         let current = *self.current_view.read().await;
 
@@ -160,6 +172,7 @@ impl TuiApp {
             (KeyCode::Tab, true) => {
                 let current = *self.current_view.read().await;
                 let next = current.next();
+                *self.help_popup.write().await = None;
                 *self.current_view.write().await = next;
                 self.logger.debug(&ctx, format_args!("Switched to {} view", next.name()));
             }
@@ -175,6 +188,16 @@ impl TuiApp {
                     ViewType::Replay => {
                         if let Ok(view) = self.replay_view.try_read() {
                             matches!(view.get_mode(), VimMode::Normal)
+                        } else { false }
+                    }
+                    ViewType::Details => {
+                        if let Ok(view) = self.details_view.try_read() {
+                            matches!(view.get_mode(), VimMode::Normal)
+                        } else { false }
+                    }
+                    ViewType::History => {
+                        if let Ok(view) = self.history_view.try_read() {
+                            !view.is_modal_active()
                         } else { false }
                     }
                     ViewType::Terminal => {
@@ -199,22 +222,31 @@ impl TuiApp {
             _ => {
                 let current = *self.current_view.read().await;
                 if current == ViewType::History && event.code == KeyCode::Enter {
-                    if let Ok(history_view) = self.history_view.try_read() {
-                        if let Some(entry) = history_view.selected_entry() {
-                            if entry.intercepted {
-                                if let Ok(mut intercept_view) = self.intercept_view.try_write() {
-                                    if intercept_view.current_request_info().is_none() {
-                                        let _ = intercept_view.load_next_request().await;
+                    let modal_active = if let Ok(history_view) = self.history_view.try_read() {
+                        history_view.is_modal_active()
+                    } else { false };
+                    if !modal_active {
+                        if let Ok(history_view) = self.history_view.try_read() {
+                            if let Some(entry) = history_view.selected_entry() {
+                                if entry.intercepted {
+                                        if let Ok(mut intercept_view) = self.intercept_view.try_write() {
+                                            if intercept_view.current_request_info().is_none() {
+                                                let _ = intercept_view.load_next_request().await;
+                                            }
+                                        }
+                                        *self.help_popup.write().await = None;
+                                        *self.current_view.write().await = ViewType::Intercept;
+                                } else {
+                                    if let Ok(mut details_view) = self.details_view.try_write() {
+                                        let _ = details_view.set_entry(entry).await;
                                     }
+                                    *self.help_popup.write().await = None;
+                                    *self.current_view.write().await = ViewType::Details;
                                 }
-                                *self.current_view.write().await = ViewType::Intercept;
-                            } else {
-                                if let Ok(mut details_view) = self.details_view.try_write() {
-                                    let _ = details_view.set_entry(entry).await;
-                                }
-                                *self.current_view.write().await = ViewType::Details;
                             }
                         }
+                    } else {
+                        self.handle_view_input(current, event).await?;
                     }
                 } else {
                     self.handle_view_input(current, event).await?;
@@ -251,6 +283,7 @@ impl TuiApp {
                             if let Ok(mut replay_view) = self.replay_view.try_write() {
                                 replay_view.set_entry(entry);
                             }
+                            *self.help_popup.write().await = None;
                             *self.current_view.write().await = ViewType::Replay;
                         }
                     }
@@ -269,6 +302,7 @@ impl TuiApp {
                             if let Ok(mut replay_view) = self.replay_view.try_write() {
                                 replay_view.set_entry(entry_clone);
                             }
+                            *self.help_popup.write().await = None;
                             *self.current_view.write().await = ViewType::Replay;
                         }
                     }
@@ -364,6 +398,7 @@ impl TuiApp {
         let ctx = LogContext::new("app::event::leader");
         match combo {
             LeaderCombo::SwitchView(view) => {
+                *self.help_popup.write().await = None;
                 *self.current_view.write().await = view;
                 self.logger.debug(&ctx, format_args!("Switched to {} view", view.name()));
                 if view == ViewType::Terminal && !self.terminal_service.is_active().await {
@@ -399,6 +434,7 @@ impl TuiApp {
                                 if let Ok(mut replay_view) = self.replay_view.try_write() {
                                     replay_view.set_entry(entry);
                                 }
+                                *self.help_popup.write().await = None;
                                 *self.current_view.write().await = ViewType::Replay;
                             }
                         }
@@ -410,6 +446,7 @@ impl TuiApp {
                                 if let Ok(mut replay_view) = self.replay_view.try_write() {
                                     replay_view.set_entry(entry_clone);
                                 }
+                                *self.help_popup.write().await = None;
                                 *self.current_view.write().await = ViewType::Replay;
                             }
                         }
@@ -427,6 +464,7 @@ impl TuiApp {
                                     if let Ok(mut replay_view) = self.replay_view.try_write() {
                                         replay_view.set_entry(entry);
                                     }
+                                    *self.help_popup.write().await = None;
                                     *self.current_view.write().await = ViewType::Replay;
                                 }
                             }
@@ -461,6 +499,11 @@ impl TuiApp {
                     _ => {}
                 }
             }
+            LeaderCombo::Bypass => {
+                if let Ok(mut view) = self.history_view.try_write() {
+                    view.open_bypass();
+                }
+            }
         }
     }
 
@@ -481,23 +524,24 @@ impl TuiApp {
     }
 
     async fn toggle_view_help(&self, view_type: ViewType) {
-        match view_type {
-            ViewType::Intercept => {
-                if let Ok(mut view) = self.intercept_view.try_write() {
-                    view.toggle_help();
-                }
-            }
-            ViewType::Replay => {
-                if let Ok(mut view) = self.replay_view.try_write() {
-                    view.toggle_help();
-                }
-            }
-            ViewType::Terminal => {
-                if let Ok(mut view) = self.terminal_view.try_write() {
-                    view.toggle_help();
-                }
-            }
-            _ => {}
+        use crate::features::help::HelpPopup;
+
+        let entries = match view_type {
+            ViewType::Intercept => self.intercept_view.read().await.help_entries(),
+            ViewType::Replay => self.replay_view.read().await.help_entries(),
+            ViewType::Terminal => self.terminal_view.read().await.help_entries(),
+            ViewType::History => self.history_view.read().await.help_entries(),
+            ViewType::Details => self.details_view.read().await.help_entries(),
+            _ => vec![],
+        };
+
+        if entries.is_empty() {
+            return;
         }
+
+        *self.help_popup.write().await = Some(HelpPopup::new(
+            "Help".to_string(),
+            entries,
+        ));
     }
 }

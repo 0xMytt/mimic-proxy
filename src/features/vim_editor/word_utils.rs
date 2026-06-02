@@ -1,3 +1,5 @@
+use ropey::Rope;
+
 /// 单词相关的工具函数
 /// 提供单词判断、分类等基础功能，供多个模块共享使用
 
@@ -9,12 +11,12 @@ pub fn is_short_word_char(c: char) -> bool {
 
 /// 判断指定位置是否是有效单词（至少 2 个单词字符）
 /// 用于跳转标签功能
-pub fn is_valid_word_at_position(content: &[String], row: usize, col: usize) -> bool {
-    if row >= content.len() {
+pub fn is_valid_word_at_position(content: &Rope, row: usize, col: usize) -> bool {
+    if row >= content.len_lines() {
         return false;
     }
 
-    let line = &content[row];
+    let line = content.line(row);
     let chars: Vec<char> = line.chars().collect();
 
     if col >= chars.len() {
@@ -39,13 +41,13 @@ pub fn is_valid_word_at_position(content: &[String], row: usize, col: usize) -> 
 
 /// 查找下一个单词的起始位置
 /// 返回 (row, col) 或 None
-pub fn find_next_word_start(content: &[String], start_row: usize, start_col: usize, end_row: usize) -> Option<(usize, usize)> {
+pub fn find_next_word_start(content: &Rope, start_row: usize, start_col: usize, end_row: usize) -> Option<(usize, usize)> {
     for row in start_row..end_row {
-        if row >= content.len() {
+        if row >= content.len_lines() {
             break;
         }
 
-        let line = &content[row];
+        let line = content.line(row);
         let chars: Vec<char> = line.chars().collect();
         let start_col = if row == start_row { start_col } else { 0 };
 
@@ -67,14 +69,14 @@ pub fn find_next_word_start(content: &[String], start_row: usize, start_col: usi
 
 /// 查找上一个单词的起始位置
 /// 返回 (row, col) 或 None
-pub fn find_prev_word_start(content: &[String], start_row: usize, start_col: usize, end_row: usize) -> Option<(usize, usize)> {
+pub fn find_prev_word_start(content: &Rope, start_row: usize, start_col: usize, end_row: usize) -> Option<(usize, usize)> {
     // 从 start_row-1 开始，倒序遍历
     for row in (end_row..=start_row).rev() {
-        if row >= content.len() {
+        if row >= content.len_lines() {
             continue;
         }
 
-        let line = &content[row];
+        let line = content.line(row);
         let chars: Vec<char> = line.chars().collect();
         if chars.is_empty() {
             continue;
@@ -98,12 +100,12 @@ pub fn find_prev_word_start(content: &[String], start_row: usize, start_col: usi
 }
 
 /// 找到单词的结束位置（不包含，即单词后第一个非单词字符的列号）
-pub fn find_word_end(content: &[String], row: usize, col: usize) -> usize {
-    if row >= content.len() {
+pub fn find_word_end(content: &Rope, row: usize, col: usize) -> usize {
+    if row >= content.len_lines() {
         return col;
     }
 
-    let line = &content[row];
+    let line = content.line(row);
     let chars: Vec<char> = line.chars().collect();
 
     if col >= chars.len() {
@@ -213,6 +215,7 @@ mod tests {
             "foo bar".to_string(),           // 行 1: 7 个字符
             "test".to_string(),              // 行 2: 4 个字符
         ];
+        let rope: Rope = content.join("\n").into();
 
         println!("测试内容：");
         for (i, line) in content.iter().enumerate() {
@@ -254,7 +257,7 @@ mod tests {
                 continue;
             }
             let range = Range::point(pos);
-            let result = textobject_word(&content, range, TextObject::Inside, false);
+            let result = textobject_word(&rope, range, TextObject::Inside, false);
             println!("位置 {} ({}) -> from={}, to={}, cursor={}",
                 pos, description, result.from(), result.to(), result.cursor());
         }
@@ -262,7 +265,7 @@ mod tests {
         // 模拟 select_word_forward 的逻辑
         println!("\n=== 模拟 select_word_forward（从行0末尾开始）===");
         let pos = 11; // "hello world" 后的换行符位置
-        let cur_range = textobject_word(&content, Range::point(pos), TextObject::Inside, false);
+        let cur_range = textobject_word(&rope, Range::point(pos), TextObject::Inside, false);
         println!("起始位置: {}", pos);
         println!("当前单词范围: from={}, to={}, cursor={}",
             cur_range.from(), cur_range.to(), cur_range.cursor());
@@ -273,7 +276,7 @@ mod tests {
             let next_start = cur_range.to();
             println!("next_start = {}", next_start);
             if next_start < total {
-                let next_range = textobject_word(&content, Range::point(next_start), TextObject::Inside, false);
+                let next_range = textobject_word(&rope, Range::point(next_start), TextObject::Inside, false);
                 println!("下一个单词范围: from={}, to={}, cursor={}",
                     next_range.from(), next_range.to(), next_range.cursor());
 

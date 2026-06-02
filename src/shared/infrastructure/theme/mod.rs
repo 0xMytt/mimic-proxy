@@ -325,12 +325,12 @@ impl Default for Theme {
                 .fg(RED),
 
             // ===== Vim 模式 =====
-            vim_command_bg: PURPLE,
+            vim_command_bg: YELLOW,
 
             // ===== Vim 光标 =====
             vim_cursor_normal: RED,
             vim_cursor_insert: TEXT,
-            vim_cursor_select: BLUE,
+            vim_cursor_select: GREEN,
             vim_cursor_command: TEXT,
 
             // ===== 跳转标签 =====

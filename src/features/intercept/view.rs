@@ -3,8 +3,7 @@
 //! 显示被拦截的请求并允许编辑
 
 use ratatui::{
-    layout::{Alignment, Rect},
-    style::Modifier,
+    layout::Rect,
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap, Clear},
     Frame,
@@ -15,6 +14,7 @@ use std::sync::Arc;
 
 use crate::{
     shared::models::RequestInfo,
+    shared::DisplayMode,
     features::proxy::InterceptQueue,
     features::vim_editor::{VimEditor, VimMode, EditorRenderer},
     shared::http_utils::hex,
@@ -27,18 +27,11 @@ use crate::{
 use tracing;
 
 /// 拦截操作结果
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterceptResult {
     Forward,
     Drop,
     None,
-}
-
-/// 显示模式
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DisplayMode {
-    Http,
-    Hex,
 }
 
 /// 拦截视图
@@ -49,14 +42,12 @@ pub struct InterceptView {
     current_request: Option<crate::features::proxy::InterceptedRequest>,
     /// 内容滚动偏移
     scroll_offset: usize,
-    /// 显示帮助
-    show_help: bool,
+    /// 显示模式
+    display_mode: DisplayMode,
     /// 拦截队列
     intercept_queue: Option<Arc<InterceptQueue>>,
     /// 待处理的操作结果
     pending_result: InterceptResult,
-    /// 显示模式
-    display_mode: DisplayMode,
     /// 重建的完整 HTTP 请求字节
     reconstructed_request: Vec<u8>,
     /// 请求的 header 部分结束位置
@@ -72,7 +63,6 @@ impl InterceptView {
             editor: VimEditor::new(),
             current_request: None,
             scroll_offset: 0,
-            show_help: false,
             intercept_queue: None,
             pending_result: InterceptResult::None,
             display_mode: DisplayMode::Http,
@@ -90,23 +80,17 @@ impl InterceptView {
     /// 设置当前请求
     pub fn set_request(&mut self, request: crate::features::proxy::InterceptedRequest) {
         // Reconstruct full HTTP bytes for hex mode
-        let entry = &request.entry;
-        let query_part = if request.request_info.query_string.is_empty() {
-            String::new()
-        } else {
-            format!("?{}", request.request_info.query_string)
-        };
-        let request_line = format!("{} {} HTTP/{}\r\n",
-            request.request_info.method,
-            format!("{}{}", request.request_info.path, query_part),
-            entry.http_version);
-        let header_bytes = http_utils::build_http_header_bytes(&request.request_info.headers);
-        let line_and_headers = format!("{}{}\r\n", request_line, header_bytes);
-        self.req_header_end = line_and_headers.len();
-        let body = http_utils::decompress_body_from_headers(&request.request_info.body, &request.request_info.headers);
-        let mut reconstructed = line_and_headers.into_bytes();
-        reconstructed.extend_from_slice(&body);
-        self.reconstructed_request = reconstructed;
+        let method = &request.request_info.method;
+        let path = &request.request_info.path;
+        let query_string = &request.request_info.query_string;
+        let http_version = &request.entry.http_version;
+        let headers = &request.request_info.headers;
+        let body = http_utils::decompress_body_from_headers(&request.request_info.body, headers);
+        let (bytes, header_end) = http_utils::build_http_request_bytes(
+            method, path, query_string, http_version, headers, &body,
+        );
+        self.reconstructed_request = bytes;
+        self.req_header_end = header_end;
         self.hex_cursor = 0;
         self.display_mode = DisplayMode::Http;
 
@@ -137,11 +121,6 @@ impl InterceptView {
         false
     }
 
-    /// 切换帮助
-    pub fn toggle_help(&mut self) {
-        self.show_help = !self.show_help;
-    }
-
     /// 格式化请求为可编辑的字符串
     fn format_request_for_edit(req: &RequestInfo) -> String {
         let request_url = if req.query_string.is_empty() {
@@ -151,64 +130,6 @@ impl InterceptView {
         };
         let body_data = http_utils::decompress_body_from_headers(&req.body, &req.headers);
         HttpRenderer::format_request_for_edit(&req.method, &request_url, &req.headers, &body_data)
-    }
-
-    /// 渲染等待状态
-    fn render_waiting(&self) -> Vec<Line> {
-        vec![
-            Line::from(vec![
-                Span::styled("INTERCEPT MODE", THEME.highlight.add_modifier(Modifier::BOLD)),
-            ]),
-            Line::from(""),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("No intercepted request", THEME.secondary),
-            ]),
-            Line::from(""),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Press ", THEME.highlight),
-                Span::styled("Esc", THEME.shortcut_key),
-                Span::styled(" to return", THEME.highlight),
-            ]),
-            Line::from(vec![
-                Span::styled("Press ", THEME.highlight),
-                Span::styled("Space", THEME.shortcut_key),
-                Span::styled(" + ", THEME.highlight),
-                Span::styled("1-7", THEME.shortcut_key),
-                Span::styled(" to switch view", THEME.highlight),
-            ]),
-        ]
-    }
-
-    /// 渲染帮助信息
-    fn render_help(&self) -> Vec<Line> {
-        vec![
-            Line::from(vec![
-                Span::styled("Vim Shortcuts:", THEME.highlight.add_modifier(Modifier::BOLD)),
-            ]),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Movement:", THEME.title),
-            ]),
-            Line::from("hjkl/↑↓←→  Move  w/b  Word  0/$  Line  gg/G  File"),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Edit:", THEME.title),
-            ]),
-            Line::from("i/a/I/A  Insert  x  Delete  dd  Line  p  Paste"),
-            Line::from("s  Substitute  r  Replace  u  Undo"),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Select:", THEME.title),
-            ]),
-            Line::from("v  Select  d  Delete  y  Yank"),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Actions:", THEME.title),
-            ]),
-            Line::from("^F  Forward  ^D  Drop  Esc  Normal"),
-        ]
     }
 
     /// 获取当前操作结果并清除
@@ -326,39 +247,25 @@ impl InterceptView {
 impl View for InterceptView {
     fn render(&self, f: &mut Frame, area: Rect) {
         tracing::debug!("InterceptView::render: area={:?} mode={:?}", area, self.editor.get_mode());
-        let (content_area, help_area) = layout_utils::split_help_area(area, self.show_help);
 
         if let Some(_req) = &self.current_request {
-            let (editor_area, status_area) = layout_utils::split_status_area(content_area);
+            let (editor_area, status_area) = layout_utils::split_status_area(area);
 
             tracing::debug!(
-                "InterceptView::render layout: area(render_arg)=h{} content_area=h{} editor_area=h{}",
-                area.height, content_area.height, editor_area.height
+                "InterceptView::render layout: area(render_arg)=h{} editor_area=h{}",
+                area.height, editor_area.height
             );
 
             match self.display_mode {
                 DisplayMode::Http => {
-                    // 更新编辑器的视口高度（用于 gt/gc/gb 和 ensure_cursor_in_view）
-                    self.editor.set_viewport_height(editor_area.height as usize);
-                    self.editor.set_viewport_width(editor_area.width as usize);
-
-                    // 渲染编辑器
-                    let editor_lines = EditorRenderer::render_editor(&self.editor);
                     let status_line = EditorRenderer::render_status_line(&self.editor);
 
-                    // 在编辑器区域内渲染带完整边框的内容
-                    let editor_paragraph = Paragraph::new(editor_lines)
-                        .block(
-                            Block::default()
-                                .title(vec![
-                                    Span::styled(" Intercepted Request ", THEME.title),
-                                    Span::styled(format!("({})", self.editor.mode_indicator()), THEME.status_running),
-                                ])
-                                .borders(Borders::ALL)
-                        )
-                        .wrap(Wrap { trim: false });
-
-                    f.render_widget(editor_paragraph, editor_area);
+                    let title = Line::from(vec![
+                        Span::styled(" Request ", THEME.title),
+                        Span::styled(self.editor.mode_indicator().to_string(), THEME.status_running),
+                        Span::raw(" "),
+                    ]);
+                    EditorRenderer::render_panel(f, &self.editor, editor_area, title, THEME.title, THEME.term_border_focus);
 
                     // 渲染补全弹窗
                     if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.editor) {
@@ -375,7 +282,9 @@ impl View for InterceptView {
                 }
                 DisplayMode::Hex => {
                     let block = Block::default()
-                        .title(" Intercepted Request [Hex] ")
+                        .title(" Request [Hex] ")
+                        .title_style(THEME.title)
+                        .border_style(THEME.term_border_focus)
                         .borders(Borders::ALL);
                     hex::render_hex_panel(
                         f, editor_area,
@@ -391,34 +300,19 @@ impl View for InterceptView {
                 }
             }
         } else {
-            // 等待状态
-            let lines = self.render_waiting();
-            let paragraph = Paragraph::new(lines)
-                .block(
-                    Block::default()
-                        .title(" Intercept ")
-                        .title_style(THEME.title)
-                        .borders(Borders::ALL)
-                )
-                .alignment(Alignment::Center)
-                .wrap(Wrap { trim: true });
-
-            f.render_widget(paragraph, content_area);
+            crate::shared::empty_state::render_empty_view(
+                f, area, " Intercept ", THEME.border,
+                "No intercepted request",
+                &[
+                    ("Space+i", " to toggle intercept"),
+                    ("^F", " to forward request"),
+                    ("^D", " to drop request"),
+                    ("Space+s", " to toggle Hex/HTTP"),
+                    ("Space+?", " to show help"),
+                ],
+            );
         }
 
-        // 帮助面板
-        if let Some(help_area) = help_area {
-            let help_lines = self.render_help();
-            let help_paragraph = Paragraph::new(help_lines)
-                .block(
-                    Block::default()
-                        .title(" Vim Help ")
-                        .borders(Borders::ALL)
-                )
-                .wrap(Wrap { trim: true });
-
-            f.render_widget(help_paragraph, help_area);
-        }
         tracing::debug!("InterceptView::render exit");
     }
 
@@ -451,5 +345,40 @@ impl View for InterceptView {
 
     fn name(&self) -> &str {
         "Intercept"
+    }
+
+    fn help_entries(&self) -> Vec<(String, String)> {
+        use crate::features::vim_editor::VimMode;
+        let mode_entries = match self.editor.get_mode() {
+            VimMode::Normal => vec![
+                ("hjkl/←↓↑→".into(), "Move cursor".into()),
+                ("w/b".into(),        "Word move".into()),
+                ("g h/l".into(),      "Line start/end".into()),
+                ("g f/e".into(),      "File start/end".into()),
+                ("i/a/I/A".into(),    "Insert mode".into()),
+                ("d".into(),          "Delete char/sel".into()),
+                ("c".into(),          "Change/Substitute".into()),
+                ("p/P".into(),        "Paste after/before".into()),
+                ("u/U".into(),        "Undo/Redo".into()),
+                ("v".into(),          "Visual select".into()),
+                ("y".into(),          "Yank".into()),
+                ("o/O".into(),        "Open line below/above".into()),
+            ],
+            VimMode::Insert => vec![
+                ("Esc".into(),   "Normal mode".into()),
+            ],
+            VimMode::Select => vec![
+                ("d".into(),     "Delete sel".into()),
+                ("y".into(),     "Yank".into()),
+                ("Esc".into(),   "Normal mode".into()),
+            ],
+            _ => vec![],
+        };
+        let mut base = vec![
+            ("^F".into(),     "Forward".into()),
+            ("^D".into(),     "Drop".into()),
+        ];
+        base.extend(mode_entries);
+        base
     }
 }

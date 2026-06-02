@@ -4,6 +4,8 @@
 
 pub mod service;
 pub mod view;
+pub mod bypass_modal;
 
 pub use service::{HistoryService, HistoryServiceImpl};
 pub use view::HistoryView;
+pub use bypass_modal::BypassModal;

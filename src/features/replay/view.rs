@@ -3,8 +3,7 @@
 //! 编辑并重放之前捕获的HTTP请求，使用Vim编辑器编辑请求
 
 use ratatui::{
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Modifier, Style},
+    layout::{Constraint, Direction, Layout, Rect},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap, Clear},
     Frame,
@@ -15,6 +14,7 @@ use std::sync::Arc;
 
 use crate::{
     shared::models::{HistoryEntry, ResponseInfo},
+    shared::DisplayMode,
     features::proxy::ProxyService,
     features::vim_editor::{VimEditor, VimMode, EditorRenderer},
     shared::http_utils,
@@ -25,13 +25,6 @@ use crate::{
     shared::layout_utils,
 };
 use tracing;
-
-/// 显示模式
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DisplayMode {
-    Http,
-    Hex,
-}
 
 /// 重放状态
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,8 +53,6 @@ pub struct ReplayView {
     response_info: Option<ResponseInfo>,
     /// 重放状态
     state: ReplayState,
-    /// 显示帮助
-    show_help: bool,
     /// 是否需要发送请求
     pending_send: bool,
     /// 是否全屏显示请求编辑面板
@@ -84,16 +75,17 @@ pub struct ReplayView {
 
 impl ReplayView {
     /// 创建新的重放视图
-    pub fn new() -> Self {
+    pub fn new(auto_format: bool) -> Self {
         let response_editor = VimEditor::new_read_only();
+        let mut editor = VimEditor::new();
+        editor.fmt_enabled = auto_format;
         Self {
-            editor: VimEditor::new(),
+            editor,
             response_editor,
             focus: PanelFocus::Request,
             entry: None,
             response_info: None,
             state: ReplayState::Editing,
-            show_help: false,
             pending_send: false,
             fullscreen: false,
             display_mode: DisplayMode::Http,
@@ -113,30 +105,22 @@ impl ReplayView {
         self.response_editor.load_content("");
 
         // Reconstruct request bytes for hex mode
-        let query_part = if entry.query_string.is_empty() {
-            String::new()
-        } else {
-            format!("?{}", entry.query_string)
-        };
-        let request_line = format!("{} {} HTTP/{}\r\n", entry.method, format!("{}{}", entry.path, query_part), entry.http_version);
-        let req_header_bytes = http_utils::build_http_header_bytes(&entry.request_headers);
-        let req_line_and_headers = format!("{}{}\r\n", request_line, req_header_bytes);
-        self.req_header_end = req_line_and_headers.len();
         let req_body = http_utils::decompress_body_from_headers(&entry.request_body, &entry.request_headers);
-        let mut req_reconstructed = req_line_and_headers.into_bytes();
-        req_reconstructed.extend_from_slice(&req_body);
-        self.reconstructed_request = req_reconstructed;
+        let (req_bytes, req_end) = http_utils::build_http_request_bytes(
+            &entry.method, &entry.path, &entry.query_string, &entry.http_version,
+            &entry.request_headers, &req_body,
+        );
+        self.reconstructed_request = req_bytes;
+        self.req_header_end = req_end;
 
         // Reconstruct response bytes for hex mode
-        let status = entry.status.unwrap_or(0);
-        let resp_line = format!("HTTP/{} {} Unknown\r\n", entry.http_version, status);
-        let resp_header_bytes = http_utils::build_http_header_bytes(&entry.response_headers);
-        let resp_line_and_headers = format!("{}{}\r\n", resp_line, resp_header_bytes);
-        self.resp_header_end = resp_line_and_headers.len();
         let resp_body = http_utils::decompress_body_from_headers(&entry.response_body, &entry.response_headers);
-        let mut resp_reconstructed = resp_line_and_headers.into_bytes();
-        resp_reconstructed.extend_from_slice(&resp_body);
-        self.reconstructed_response = resp_reconstructed;
+        let (resp_bytes, resp_end) = http_utils::build_http_response_bytes(
+            entry.status.unwrap_or(0), "Unknown", &entry.http_version,
+            &entry.response_headers, &resp_body,
+        );
+        self.reconstructed_response = resp_bytes;
+        self.resp_header_end = resp_end;
 
         self.hex_cursor_req = 0;
         self.hex_cursor_resp = 0;
@@ -175,11 +159,6 @@ impl ReplayView {
                 PanelFocus::None => {}
             }
         }
-    }
-
-    /// 切换帮助
-    pub fn toggle_help(&mut self) {
-        self.show_help = !self.show_help;
     }
 
     /// 切换全屏（单列）模式
@@ -230,15 +209,20 @@ impl ReplayView {
                     &body_data,
                 );
                 self.response_editor.load_content(&response_text);
+
+                // Auto-format response body if enabled via :fmt enable
+                if self.editor.fmt_enabled {
+                    self.response_editor.auto_format_body();
+                }
+
                 // Rebuild response bytes for hex mode after replay
                 if let Some(ref entry) = self.entry {
-                    let resp_line = format!("HTTP/{} {} Unknown\r\n", entry.http_version, response.status);
-                    let resp_header_bytes = http_utils::build_http_header_bytes(&response.headers);
-                    let resp_line_and_headers = format!("{}{}\r\n", resp_line, resp_header_bytes);
-                    self.resp_header_end = resp_line_and_headers.len();
-                    let mut resp_reconstructed = resp_line_and_headers.into_bytes();
-                    resp_reconstructed.extend_from_slice(&body_data);
-                    self.reconstructed_response = resp_reconstructed;
+                    let (resp_bytes, resp_end) = http_utils::build_http_response_bytes(
+                        response.status, "Unknown", &entry.http_version,
+                        &response.headers, &body_data,
+                    );
+                    self.reconstructed_response = resp_bytes;
+                    self.resp_header_end = resp_end;
                     self.hex_cursor_resp = 0;
                 }
                 self.response_info = Some(response);
@@ -262,52 +246,11 @@ impl ReplayView {
 
     /// 获取当前的 Vim 模式
     pub fn get_mode(&self) -> VimMode {
-        self.editor.get_mode()
-    }
-
-    /// 渲染帮助信息
-    fn render_help(&self) -> Vec<Line> {
-        vec![
-            Line::from(vec![
-                Span::styled("Replay Shortcuts:", THEME.highlight.add_modifier(Modifier::BOLD)),
-            ]),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("[Ctrl+F]", THEME.shortcut_key),
-                Span::raw(" Send request    "),
-                Span::styled("[Esc]", THEME.shortcut_key),
-                Span::raw(" Return to Details"),
-            ]),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("[↑↓]", THEME.shortcut_key),
-                Span::raw(" Scroll          "),
-                Span::styled("[?]", THEME.shortcut_key),
-                Span::raw(" Toggle help"),
-            ]),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Vim editing is enabled", THEME.secondary),
-            ]),
-        ]
-    }
-
-    /// 渲染空状态
-    fn render_empty(&self) -> Vec<Line> {
-        vec![
-            Line::from(""),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("No entry to replay", THEME.highlight),
-            ]),
-            Line::from(""),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("Press ", THEME.border),
-                Span::styled("r", THEME.shortcut_key),
-                Span::styled(" in History/Details view to replay", THEME.border),
-            ]),
-        ]
+        match self.focus {
+            PanelFocus::Request => self.editor.get_mode(),
+            PanelFocus::Response => self.response_editor.get_mode(),
+            PanelFocus::None => VimMode::Normal,
+        }
     }
 
     fn handle_hex_input(&mut self, event: KeyEvent) -> AnyhowResult<()> {
@@ -340,10 +283,9 @@ impl ReplayView {
 impl View for ReplayView {
     fn render(&self, f: &mut Frame, area: Rect) {
         tracing::debug!("ReplayView::render enter");
-        let (content_area, help_area) = layout_utils::split_help_area(area, self.show_help);
 
         if self.entry.is_some() {
-            let (editor_area, status_area) = layout_utils::split_status_area(content_area);
+            let (editor_area, status_area) = layout_utils::split_status_area(area);
 
             if self.fullscreen {
                 let panel_area = editor_area;
@@ -351,20 +293,12 @@ impl View for ReplayView {
                     PanelFocus::Request | PanelFocus::None => {
                         match self.display_mode {
                             DisplayMode::Http => {
-                                self.editor.set_viewport_size(panel_area.width as usize, panel_area.height as usize);
-                                let editor_lines = EditorRenderer::render_editor(&self.editor);
-                                let mode_indicator = format!(" {} ", self.editor.mode_indicator());
-                                let paragraph = Paragraph::new(editor_lines)
-                                    .block(Block::default()
-                                        .title(vec![
-                                            Span::styled(" Request ", THEME.title),
-                                            Span::styled(mode_indicator, THEME.status_running),
-                                        ])
-                                        .title_style(Style::default())
-                                        .border_style(THEME.term_border_focus)
-                                        .borders(Borders::ALL))
-                                    .wrap(Wrap { trim: false });
-                                f.render_widget(paragraph, panel_area);
+                                let title = Line::from(vec![
+                                    Span::styled(" Request ", THEME.title),
+                                    Span::styled(self.editor.mode_indicator().to_string(), THEME.status_running),
+                                    Span::raw(" "),
+                                ]);
+                                EditorRenderer::render_panel(f, &self.editor, panel_area, title, THEME.title, THEME.term_border_focus);
 
                                 // 渲染补全弹窗
                                 if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.editor) {
@@ -394,39 +328,38 @@ impl View for ReplayView {
                     PanelFocus::Response => {
                         match self.display_mode {
                             DisplayMode::Http => {
-                                self.response_editor.set_viewport_size(panel_area.width as usize, panel_area.height as usize);
-                                let response_lines = if self.response_info.is_some() {
-                                    EditorRenderer::render_editor(&self.response_editor)
+                                let title = Line::from(vec![
+                                    Span::styled(" Response ", THEME.title),
+                                    Span::styled(self.response_editor.mode_indicator().to_string(), THEME.status_running),
+                                    Span::raw(" "),
+                                ]);
+                                if self.response_info.is_some() {
+                                    EditorRenderer::render_panel(f, &self.response_editor, panel_area, title, THEME.title, THEME.term_border_focus);
                                 } else {
-                                    vec![
-                                        Line::from(""),
-                                        Line::from(""),
-                                        Line::from(vec![
-                                            Span::styled("Press ", THEME.highlight),
-                                            Span::styled("Ctrl+F", THEME.shortcut_key),
-                                            Span::styled(" to send request", THEME.highlight),
-                                        ]),
-                                        Line::from(vec![
-                                            Span::styled("Press ", THEME.highlight),
-                                            Span::styled("Space", THEME.shortcut_key),
-                                            Span::styled(" + ", THEME.highlight),
-                                            Span::styled("1-7", THEME.shortcut_key),
-                                            Span::styled(" to switch view", THEME.highlight),
-                                        ]),
-                                    ]
-                                };
-                                let response_mode = format!(" {} ", self.response_editor.mode_indicator());
-                                let paragraph = Paragraph::new(response_lines)
-                                    .block(Block::default()
-                                        .title(vec![
-                                            Span::styled(" Response ", THEME.title),
-                                            Span::styled(response_mode, THEME.status_running),
-                                        ])
-                                        .title_style(Style::default())
-                                        .border_style(THEME.term_border_focus)
-                                        .borders(Borders::ALL))
-                                    .wrap(Wrap { trim: false });
-                                f.render_widget(paragraph, panel_area);
+                                    EditorRenderer::render_panel_lines(
+                                        f,
+                                        vec![
+                                            Line::from(""),
+                                            Line::from(""),
+                                            Line::from(vec![
+                                                Span::styled("Press ", THEME.highlight),
+                                                Span::styled("Ctrl+F", THEME.shortcut_key),
+                                                Span::styled(" to send request", THEME.highlight),
+                                            ]),
+                                            Line::from(vec![
+                                                Span::styled("Press ", THEME.highlight),
+                                                Span::styled("Space", THEME.shortcut_key),
+                                                Span::styled(" + ", THEME.highlight),
+                                                Span::styled("1-7", THEME.shortcut_key),
+                                                Span::styled(" to switch view", THEME.highlight),
+                                            ]),
+                                        ],
+                                        panel_area,
+                                        title,
+                                        THEME.title,
+                                        THEME.term_border_focus,
+                                    );
+                                }
                             }
                             DisplayMode::Hex => {
                                 if self.response_info.is_some() {
@@ -487,32 +420,18 @@ impl View for ReplayView {
 
                 match self.display_mode {
                     DisplayMode::Http => {
-                        self.editor.set_viewport_size(chunks[0].width as usize, chunks[0].height as usize);
-                        let editor_lines = EditorRenderer::render_editor(&self.editor);
-                        let mode_indicator = format!(" {} ", self.editor.mode_indicator());
-
-                        let request_paragraph = Paragraph::new(editor_lines)
-                            .block(
-                                Block::default()
-                                    .title(vec![
-                                        Span::styled(" Request ", THEME.title),
-                                        Span::styled(mode_indicator, THEME.status_running),
-                                    ])
-                                    .title_style(Style::default())
-                                    .border_style(request_border)
-                                    .borders(Borders::ALL)
-                            )
-                            .wrap(Wrap { trim: false });
-
-                        f.render_widget(request_paragraph, chunks[0]);
+                        let title = Line::from(vec![
+                            Span::styled(" Request ", THEME.title),
+                            Span::styled(self.editor.mode_indicator().to_string(), THEME.status_running),
+                            Span::raw(" "),
+                        ]);
+                        EditorRenderer::render_panel(f, &self.editor, chunks[0], title, THEME.title, request_border);
 
                         // 渲染补全弹窗
                         if let Some((popup_rect, popup_lines)) = crate::features::vim_editor::renderer::EditorRenderer::render_completion_popup(&self.editor) {
                             f.render_widget(Clear, popup_rect);
                             let popup_paragraph = Paragraph::new(popup_lines)
-                                .block(Block::default()
-                                    .borders(Borders::ALL)
-                                    .border_style(THEME.popup_border))
+                                .block(THEME.popup_block())
                                 .wrap(Wrap { trim: false });
                             f.render_widget(popup_paragraph, popup_rect);
                         }
@@ -549,44 +468,39 @@ impl View for ReplayView {
 
                 match self.display_mode {
                     DisplayMode::Http => {
-                        self.response_editor.set_viewport_size(chunks[1].width as usize, chunks[1].height as usize);
-                        let response_lines = if self.response_info.is_some() {
-                            EditorRenderer::render_editor(&self.response_editor)
+                        let title = Line::from(vec![
+                            Span::styled(" Response ", THEME.title),
+                            Span::styled(self.response_editor.mode_indicator().to_string(), THEME.status_running),
+                            Span::styled(status_text.to_string(), THEME.title),
+                            Span::raw(" "),
+                        ]);
+                        if self.response_info.is_some() {
+                            EditorRenderer::render_panel(f, &self.response_editor, chunks[1], title, THEME.title, response_border);
                         } else {
-                            vec![
-                                Line::from(""),
-                                Line::from(""),
-                                Line::from(vec![
-                                    Span::styled("Press ", THEME.highlight),
-                                    Span::styled("Ctrl+F", THEME.shortcut_key),
-                                    Span::styled(" to send request", THEME.highlight),
-                                ]),
-                                Line::from(vec![
-                                    Span::styled("Press ", THEME.highlight),
-                                    Span::styled("Space", THEME.shortcut_key),
-                                    Span::styled(" + ", THEME.highlight),
-                                    Span::styled("1-7", THEME.shortcut_key),
-                                    Span::styled(" to switch view", THEME.highlight),
-                                ]),
-                            ]
-                        };
-
-                        let response_mode = format!(" {} ", self.response_editor.mode_indicator());
-                        let response_paragraph = Paragraph::new(response_lines)
-                            .block(
-                                Block::default()
-                                    .title(vec![
-                                        Span::styled(" Response ", THEME.title),
-                                        Span::styled(response_mode, THEME.status_running),
-                                        Span::styled(status_text.to_string(), THEME.title),
-                                    ])
-                                    .title_style(Style::default())
-                                    .border_style(response_border)
-                                    .borders(Borders::ALL)
-                            )
-                            .wrap(Wrap { trim: false });
-
-                        f.render_widget(response_paragraph, chunks[1]);
+                            EditorRenderer::render_panel_lines(
+                                f,
+                                vec![
+                                    Line::from(""),
+                                    Line::from(""),
+                                    Line::from(vec![
+                                        Span::styled("Press ", THEME.highlight),
+                                        Span::styled("Ctrl+F", THEME.shortcut_key),
+                                        Span::styled(" to send request", THEME.highlight),
+                                    ]),
+                                    Line::from(vec![
+                                        Span::styled("Press ", THEME.highlight),
+                                        Span::styled("Space", THEME.shortcut_key),
+                                        Span::styled(" + ", THEME.highlight),
+                                        Span::styled("1-7", THEME.shortcut_key),
+                                        Span::styled(" to switch view", THEME.highlight),
+                                    ]),
+                                ],
+                                chunks[1],
+                                title,
+                                THEME.title,
+                                response_border,
+                            );
+                        }
                     }
                     DisplayMode::Hex => {
                         if self.response_info.is_some() {
@@ -640,35 +554,18 @@ impl View for ReplayView {
             f.render_widget(status_paragraph, status_area);
 
         } else {
-            // 空状态
-            let lines = self.render_empty();
-            let paragraph = Paragraph::new(lines)
-                .block(
-                    Block::default()
-                        .title(" Replay ")
-                        .title_style(THEME.title)
-                        .border_style(THEME.border)
-                        .borders(Borders::ALL)
-                )
-                .alignment(Alignment::Center)
-                .wrap(Wrap { trim: true });
-
-            f.render_widget(paragraph, content_area);
+            crate::shared::empty_state::render_empty_view(
+                f, area, " Replay ", THEME.border,
+                "No entry to replay",
+                &[
+                    ("^F", " to send request"),
+                    ("^H/^L", " to focus panels"),
+                    ("Space+s", " to toggle Hex/HTTP"),
+                    ("Space+?", " to show help"),
+                ],
+            );
         }
 
-        // 帮助面板
-        if let Some(help_area) = help_area {
-            let help_lines = self.render_help();
-            let help_paragraph = Paragraph::new(help_lines)
-                .block(
-                    Block::default()
-                        .title(" Help ")
-                        .borders(Borders::ALL)
-                )
-                .wrap(Wrap { trim: true });
-
-            f.render_widget(help_paragraph, help_area);
-        }
         tracing::debug!("ReplayView::render exit");
     }
 
@@ -717,5 +614,14 @@ impl View for ReplayView {
 
     fn name(&self) -> &str {
         "Replay"
+    }
+
+    fn help_entries(&self) -> Vec<(String, String)> {
+        vec![
+            ("^F".into(),     "Send request".into()),
+            ("^H/^L".into(),  "Focus left/right panel".into()),
+            ("↑/↓".into(),    "Scroll".into()),
+            ("Space+s".into(),"Toggle Hex/HTTP".into()),
+        ]
     }
 }

@@ -48,6 +48,12 @@ impl TuiApp {
                 clipboard_view::render_clipboard(f, size, view);
             }
         }
+
+        if let Ok(popup_guard) = self.help_popup.try_read() {
+            if let Some(ref popup) = *popup_guard {
+                popup.render(f, size);
+            }
+        }
         tracing::debug!("draw exit");
     }
 
@@ -97,7 +103,8 @@ impl TuiApp {
         let tabs_paragraph = Paragraph::new(Line::from(spans))
             .block(
                 Block::default()
-                    .title(" mimic ")
+                    .title(" Mimic ")
+                    .title_style(THEME.title)
                     .borders(Borders::ALL)
                     .border_style(THEME.tab_border)
             );
@@ -182,7 +189,7 @@ impl TuiApp {
             ViewType::Terminal => {
                 if let Ok(mut view) = self.terminal_view.try_write() {
                     tracing::debug!("draw_content: TerminalView::render enter");
-                    view.check_resize(area, false);
+                    view.check_resize(area);
                     view.render(f, area);
                     tracing::debug!("draw_content: TerminalView::render exit");
                 } else if let Ok(view) = self.terminal_view.try_read() {

@@ -30,9 +30,9 @@ impl VimEditor {
                 let max_len = 100;
                 if text.chars().count() > max_len {
                     let truncated: String = text.chars().take(max_len).collect();
-                    return format!("SELECT: {}… ({} total)", truncated, text.len());
+                    return format!("{}… ({} total)", truncated, text.len());
                 }
-                return format!("SELECT: {}", text);
+                return text;
             }
         }
         String::new()

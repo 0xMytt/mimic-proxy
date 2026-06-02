@@ -33,6 +33,8 @@ use crate::features::terminal_view::TerminalView;
 use crate::features::help::HelpView;
 use crate::features::clipboard::view as clipboard_view;
 use crate::features::terminal_view::PendingTerminalAction;
+use crate::features::help::HelpPopup;
+use crate::shared::models::BypassHostEntry;
 
 
 /// TUI 应用
@@ -61,6 +63,8 @@ pub struct TuiApp {
     pub(crate) leader_engine: Arc<std::sync::Mutex<LeaderEngine>>,
     // 剪切板面板状态
     pub(crate) clipboard_view: Arc<RwLock<Option<clipboard_view::ClipboardView>>>,
+    // 帮助弹窗
+    pub(crate) help_popup: Arc<RwLock<Option<HelpPopup>>>,
 }
 
 /// 确认对话框
@@ -150,13 +154,15 @@ impl TuiApp {
         proxy_service: Arc<dyn ProxyService>,
         terminal_service: Arc<dyn TerminalService>,
         history_service: Arc<dyn HistoryService>,
+        auto_format: bool,
+        bypass_list: Arc<std::sync::RwLock<Vec<BypassHostEntry>>>,
     ) -> Self {
         // 创建视图实例
-        let history_view = Arc::new(RwLock::new(HistoryView::new(history_service.clone())));
+        let history_view = Arc::new(RwLock::new(HistoryView::new(history_service.clone(), bypass_list.clone())));
         let details_view = Arc::new(RwLock::new(DetailsView::new(history_service.clone())));
         let logs_view = Arc::new(RwLock::new(LogsView::new(log_store)));
         let intercept_view = Arc::new(RwLock::new(InterceptView::new()));
-        let replay_view = Arc::new(RwLock::new(ReplayView::new()));
+        let replay_view = Arc::new(RwLock::new(ReplayView::new(auto_format)));
         let terminal_view = Arc::new(RwLock::new(TerminalView::new()));
         let help_view = Arc::new(RwLock::new(HelpView::new()));
 
@@ -180,6 +186,7 @@ impl TuiApp {
             confirm_dialog: Arc::new(RwLock::new(None)),
             leader_engine: Arc::new(std::sync::Mutex::new(LeaderEngine::new())),
             clipboard_view: Arc::new(RwLock::new(None)),
+            help_popup: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -310,13 +317,40 @@ impl TuiApp {
                 match event {
                     crate::shared::infrastructure::AppEvent::History(history_event) => {
                         match history_event {
-                            crate::shared::infrastructure::events::HistoryEvent::EntryAdded { .. } |
-                            crate::shared::infrastructure::events::HistoryEvent::EntryUpdated { .. } |
-                            crate::shared::infrastructure::events::HistoryEvent::EntryRemoved { .. } |
-                            crate::shared::infrastructure::events::HistoryEvent::Cleared => {
-                                // 刷新历史记录缓存
+                            crate::shared::infrastructure::events::HistoryEvent::EntryAdded { id } => {
                                 if let Ok(mut view) = self.history_view.try_write() {
-                                    view.refresh_cache().await;
+                                    view.on_entry_added(&id).await;
+                                }
+                                event_processed = true;
+                                needs_redraw = true;
+                            }
+                            crate::shared::infrastructure::events::HistoryEvent::EntryUpdated { id } => {
+                                if let Ok(mut view) = self.history_view.try_write() {
+                                    view.on_entry_updated(&id).await;
+                                }
+                                // 如果当前在 DetailsView 且显示的是同一条目，刷新数据
+                                if *self.current_view.read().await == ViewType::Details {
+                                    if let Ok(mut details_view) = self.details_view.try_write() {
+                                        if details_view.is_displaying(&id) {
+                                            if let Ok(Some(entry)) = self.history_service.get(&id).await {
+                                                let _ = details_view.update_entry(entry).await;
+                                            }
+                                        }
+                                    }
+                                }
+                                event_processed = true;
+                                needs_redraw = true;
+                            }
+                            crate::shared::infrastructure::events::HistoryEvent::EntryRemoved { id } => {
+                                if let Ok(mut view) = self.history_view.try_write() {
+                                    view.on_entry_removed(&id);
+                                }
+                                event_processed = true;
+                                needs_redraw = true;
+                            }
+                            crate::shared::infrastructure::events::HistoryEvent::Cleared => {
+                                if let Ok(mut view) = self.history_view.try_write() {
+                                    view.on_cleared();
                                 }
                                 event_processed = true;
                                 needs_redraw = true;
@@ -345,6 +379,7 @@ impl TuiApp {
                                             }
 
                                             // 自动切换到 Intercept 视图
+                                            *self.help_popup.write().await = None;
                                             *self.current_view.write().await = ViewType::Intercept;
                                         }
                                     }
@@ -353,6 +388,15 @@ impl TuiApp {
                                 needs_redraw = true;
                             }
                             _ => {}
+                        }
+                    }
+                    crate::shared::infrastructure::AppEvent::Help(help_event) => {
+                        match help_event {
+                            crate::shared::infrastructure::HelpEvent::DismissPopup => {
+                                *self.help_popup.write().await = None;
+                                event_processed = true;
+                                needs_redraw = true;
+                            }
                         }
                     }
                     _ => {}
@@ -471,6 +515,8 @@ pub async fn run(
     proxy_service: Arc<dyn ProxyService>,
     terminal_service: Arc<dyn TerminalService>,
     history_service: Arc<dyn HistoryService>,
+    auto_format: bool,
+    bypass_list: Arc<std::sync::RwLock<Vec<BypassHostEntry>>>,
 ) -> Result<()> {
     let app = Arc::new(TuiApp::new(
         logger,
@@ -479,6 +525,8 @@ pub async fn run(
         proxy_service,
         terminal_service,
         history_service,
+        auto_format,
+        bypass_list,
     ));
 
     // 初始化后台事件处理器

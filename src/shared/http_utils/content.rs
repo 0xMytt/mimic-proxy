@@ -1,7 +1,64 @@
+use indexmap::IndexMap;
+use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+
+/// Characters invalid in URI path that should be percent-encoded
+const INVALID_PATH_CHARS: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'<')
+    .add(b'>')
+    .add(b'\\')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}')
+    .add(b'|');
+
 /// 从编辑器内容（`\n` 换行）重建 hex 视图所需的原始字节和 header 结束位置
 pub fn rebuild_hex_from_editor(content: &str) -> (Vec<u8>, usize) {
     let bytes = content.as_bytes().to_vec();
     let header_end = content.find("\n\n").map_or(bytes.len(), |pos| pos + 1);
+    (bytes, header_end)
+}
+
+/// 构建 HTTP 请求的原始字节（用于 hex 视图）
+pub fn build_http_request_bytes(
+    method: &str,
+    path: &str,
+    query_string: &str,
+    http_version: &str,
+    headers: &IndexMap<String, String>,
+    body: &[u8],
+) -> (Vec<u8>, usize) {
+    let query_part = if query_string.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", query_string)
+    };
+    let request_url = format!("{}{}", path, query_part);
+    let request_line = format!("{} {} HTTP/{}\r\n", method, request_url, http_version);
+    let header_bytes = crate::shared::http_utils::headers::build_http_header_bytes(headers);
+    let line_and_headers = format!("{}{}\r\n", request_line, header_bytes);
+    let header_end = line_and_headers.len();
+    let mut bytes = line_and_headers.into_bytes();
+    bytes.extend_from_slice(body);
+    (bytes, header_end)
+}
+
+/// 构建 HTTP 响应的原始字节（用于 hex 视图）
+pub fn build_http_response_bytes(
+    status: u16,
+    status_text: &str,
+    http_version: &str,
+    headers: &IndexMap<String, String>,
+    body: &[u8],
+) -> (Vec<u8>, usize) {
+    let status_line = format!("HTTP/{} {} {}\r\n", http_version, status, status_text);
+    let header_bytes = crate::shared::http_utils::headers::build_http_header_bytes(headers);
+    let line_and_headers = format!("{}{}\r\n", status_line, header_bytes);
+    let header_end = line_and_headers.len();
+    let mut bytes = line_and_headers.into_bytes();
+    bytes.extend_from_slice(body);
     (bytes, header_end)
 }
 
@@ -41,6 +98,8 @@ pub fn parse_http_content(content: &str) -> anyhow::Result<crate::shared::models
     }
 
     if !url.starts_with("http://") && !url.starts_with("https://") {
+        // Percent-encode invalid characters in the path before assembly
+        url = utf8_percent_encode(&url, INVALID_PATH_CHARS).to_string();
         if let Some(host) = headers.get("host") {
             let scheme = "http";
             url = format!("{}://{}{}", scheme, host, url);

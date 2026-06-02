@@ -20,6 +20,7 @@ use mimic::features::terminal_view::{TerminalService, TerminalServiceImpl};
 use mimic::features::proxy::{ProxyService, ProxyServiceImpl};
 use mimic::features::history::{HistoryService, HistoryServiceImpl};
 use mimic::shared::infrastructure::theme::THEME;
+use mimic::shared::models::BypassHostEntry;
 use tracing_subscriber::{Registry, layer::SubscriberExt};
 
 /// Mimic HTTP Proxy — 轻量级 HTTP 拦截代理
@@ -49,6 +50,10 @@ struct Cli {
     /// 指定代理端口（默认：18080）
     #[arg(long, value_name = "PORT")]
     port: Option<u16>,
+
+    /// 启动时自动启用 Replay 响应格式化（等效于 :fmt enable）
+    #[arg(long)]
+    auto_format: bool,
 }
 
 #[tokio::main]
@@ -63,6 +68,7 @@ async fn main() -> Result<()> {
     let export_ca_path = cli.export_ca;
     let show_ca = cli.show_ca;
     let proxy_port = cli.port.unwrap_or(18080);
+    let auto_format = cli.auto_format;
 
     // ========== 第一阶段：基础设施层初始化 ==========
 
@@ -181,13 +187,21 @@ async fn main() -> Result<()> {
 
     // ========== 第五阶段：表示层初始化 ==========
 
+    // 创建绕过主机列表（与 UI 共享同一个 Arc）
+    let bypass_entries = vec![
+        BypassHostEntry { host: "*.google.com".into(), active: true },
+        BypassHostEntry { host: "*.googleapis.com".into(), active: true },
+    ];
+    let bypass_list: Arc<std::sync::RwLock<Vec<BypassHostEntry>>> = Arc::new(std::sync::RwLock::new(bypass_entries));
+
     // 6. 启动代理服务器（在后台任务中）
     let proxy_service_for_spawn = proxy_service.clone();
     let app_logger_for_spawn = app_logger.clone();
+    let bypass_list_for_spawn = bypass_list.clone();
 
     tokio::spawn(async move {
         let ctx = LogContext::new("init::proxy");
-        if let Err(e) = proxy_service_for_spawn.start().await {
+        if let Err(e) = proxy_service_for_spawn.start(bypass_list_for_spawn).await {
             app_logger_for_spawn.error(&ctx, format_args!("Failed to start proxy: {}", e));
             app_logger_for_spawn.error(&ctx, format_args!("Port {} may already be in use", proxy_port));
         } else {
@@ -219,6 +233,8 @@ async fn main() -> Result<()> {
         proxy_service,
         terminal_service,
         history_service,
+        auto_format,
+        bypass_list,
     ).await {
         Ok(_) => {
             app_logger.info(&app_ctx, format_args!("Application exited normally"));

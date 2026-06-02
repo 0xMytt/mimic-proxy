@@ -7,7 +7,7 @@ use tokio::sync::broadcast;
 
 pub mod types;
 
-pub use types::{AppEvent, ProxyEvent, TerminalEvent, HistoryEvent};
+pub use types::{AppEvent, ProxyEvent, TerminalEvent, HistoryEvent, HelpEvent};
 
 /// 事件总线
 pub struct EventBus {

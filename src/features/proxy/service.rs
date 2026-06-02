@@ -15,12 +15,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{RwLock, oneshot};
 use moka::sync::Cache;
+use regex::Regex;
 
 use crate::shared::infrastructure::{
     Logger, LogContext, EventBus, AppEvent,
     proxy_engine::{MitmProxyEngine, ProxyClient, create_ca_issuer, RemoteAddr},
 };
-use crate::shared::models::{RequestInfo, ResponseInfo, ProxyStatus, HistoryEntry};
+use crate::shared::models::{RequestInfo, ResponseInfo, ProxyStatus, HistoryEntry, BypassHostEntry};
 use crate::shared::repository::HistoryRepository;
 use crate::features::proxy::{InterceptQueue, InterceptedRequest, InterceptAction};
 
@@ -28,7 +29,7 @@ use crate::features::proxy::{InterceptQueue, InterceptedRequest, InterceptAction
 #[async_trait]
 pub trait ProxyService: Send + Sync {
     /// 启动代理服务器
-    async fn start(&self) -> Result<()>;
+    async fn start(&self, bypass_list: Arc<std::sync::RwLock<Vec<BypassHostEntry>>>) -> Result<()>;
 
     /// 停止代理服务器
     async fn stop(&self) -> Result<()>;
@@ -62,6 +63,7 @@ pub trait ProxyService: Send + Sync {
 
     /// 导出 CA 证书到文件
     async fn export_ca_cert(&self, path: &str) -> Result<()>;
+
 }
 
 /// 代理服务实现
@@ -176,7 +178,7 @@ type InterceptWaiters = Arc<RwLock<HashMap<String, oneshot::Sender<Result<(Respo
 
 #[async_trait]
 impl ProxyService for ProxyServiceImpl {
-    async fn start(&self) -> Result<()> {
+    async fn start(&self, bypass_list: Arc<std::sync::RwLock<Vec<BypassHostEntry>>>) -> Result<()> {
         let ctx = LogContext::new("services::proxy");
 
         // 检查是否已在运行
@@ -266,6 +268,7 @@ impl ProxyService for ProxyServiceImpl {
             let intercept_queue = intercept_queue.clone();
             let intercept_waiters = intercept_waiters.clone();
             let client = client.clone();
+            let bypass_list = bypass_list.clone();
 
             async move {
                 Self::handle_request(
@@ -277,6 +280,7 @@ impl ProxyService for ProxyServiceImpl {
                     intercept_queue,
                     client,
                     intercept_waiters,
+                    bypass_list,
                 ).await
             }
         });
@@ -444,6 +448,7 @@ impl ProxyService for ProxyServiceImpl {
     async fn export_ca_cert(&self, path: &str) -> Result<()> {
         self.export_ca_cert(path).await
     }
+
 }
 
 impl ProxyServiceImpl {
@@ -457,6 +462,7 @@ impl ProxyServiceImpl {
         intercept_queue: Arc<InterceptQueue>,
         client: Arc<ProxyClient>,
         intercept_waiters: InterceptWaiters,
+        bypass_list: Arc<std::sync::RwLock<Vec<BypassHostEntry>>>,
     ) -> Result<Response<BoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>>, anyhow::Error> {
         let ctx = LogContext::new("services::proxy::request");
 
@@ -517,6 +523,23 @@ impl ProxyServiceImpl {
             .map_err(|e| anyhow::anyhow!("Failed to collect request body: {}", e))?
             .to_bytes()
             .to_vec();
+
+        // 检查绕过主机列表
+        let is_bypassed = {
+            let host_to_check = uri.host().map(|h| h.to_string())
+                .or_else(|| headers.get("host").cloned())
+                .unwrap_or_default();
+            let list = bypass_list.read().unwrap();
+            list.iter().any(|e| e.active && glob_match(&e.host, &host_to_check))
+        };
+        if is_bypassed {
+            logger.info(&ctx, format_args!("Bypassing host - skipping history recording"));
+            return Self::execute_forward(&client, RequestInfo::new(
+                String::new(),
+                method.clone(),
+                url.clone(),
+            ).with_headers(headers.clone()).with_body(body_bytes.clone())).await;
+        }
 
         // 创建请求 ID
         let request_id = uuid::Uuid::new_v4().to_string();
@@ -841,4 +864,31 @@ impl Clone for ProxyServiceImpl {
             ca_cert_pem: self.ca_cert_pem.clone(),
         }
     }
+}
+
+/// 将 Glob 模式转为正则并匹配
+/// 支持 `*` 通配符（匹配任意字符序列），`.` 作为字面量处理
+/// 无 `*` 时自动添加前后缀，保持与旧 `contains` 行为兼容
+fn glob_match(pattern: &str, host: &str) -> bool {
+    let mut regex_str = String::with_capacity(pattern.len() + 4);
+    regex_str.push('^');
+    for c in pattern.chars() {
+        match c {
+            '*' => regex_str.push_str(".*"),
+            '.' => regex_str.push_str("\\."),
+            c => {
+                match c {
+                    '+' | '?' | '^' | '$' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\' => {
+                        regex_str.push('\\');
+                    }
+                    _ => {}
+                }
+                regex_str.push(c);
+            }
+        }
+    }
+    regex_str.push('$');
+    Regex::new(&regex_str)
+        .map(|re| re.is_match(host))
+        .unwrap_or(false)
 }

@@ -26,8 +26,10 @@ pub trait View {
         true
     }
 
-    /// 切换帮助面板
-    fn toggle_help(&mut self) {}
+    /// 获取帮助弹窗条目（返回 (按键, 说明) 对）
+    fn help_entries(&self) -> Vec<(String, String)> {
+        vec![]
+    }
 }
 
 /// 面板焦点

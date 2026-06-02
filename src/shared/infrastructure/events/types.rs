@@ -6,6 +6,13 @@ pub enum AppEvent {
     Proxy(ProxyEvent),
     Terminal(TerminalEvent),
     History(HistoryEvent),
+    Help(HelpEvent),
+}
+
+/// 帮助弹窗事件
+#[derive(Debug, Clone)]
+pub enum HelpEvent {
+    DismissPopup,
 }
 
 /// 代理事件

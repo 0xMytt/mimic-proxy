@@ -1,19 +1,21 @@
+use ropey::Rope;
+
 /// 行相关的工具函数
 /// 提供行边界检查、位置获取等基础功能，供多个模块共享使用
 
 /// 判断是否存在上一行
-pub fn has_prev_row(_content: &[String], row: usize) -> bool {
+pub fn has_prev_row(_content: &Rope, row: usize) -> bool {
     row > 0
 }
 
 /// 判断是否存在下一行
-pub fn has_next_row(content: &[String], row: usize) -> bool {
-    row + 1 < content.len()
+pub fn has_next_row(content: &Rope, row: usize) -> bool {
+    row + 1 < content.len_lines()
 }
 
 /// 获取上一行的行末位置（列号）
 /// 返回 None 表示没有上一行
-pub fn get_prev_row_end(content: &[String], row: usize) -> Option<usize> {
+pub fn get_prev_row_end(content: &Rope, row: usize) -> Option<usize> {
     if !has_prev_row(content, row) {
         return None;
     }
@@ -23,7 +25,7 @@ pub fn get_prev_row_end(content: &[String], row: usize) -> Option<usize> {
 
 /// 获取上一行的行首位置（总是 0）
 /// 返回 None 表示没有上一行
-pub fn get_prev_row_start(content: &[String], row: usize) -> Option<usize> {
+pub fn get_prev_row_start(content: &Rope, row: usize) -> Option<usize> {
     if has_prev_row(content, row) {
         Some(0)
     } else {
@@ -33,7 +35,7 @@ pub fn get_prev_row_start(content: &[String], row: usize) -> Option<usize> {
 
 /// 获取下一行的行末位置（列号）
 /// 返回 None 表示没有下一行
-pub fn get_next_row_end(content: &[String], row: usize) -> Option<usize> {
+pub fn get_next_row_end(content: &Rope, row: usize) -> Option<usize> {
     if !has_next_row(content, row) {
         return None;
     }
@@ -43,7 +45,7 @@ pub fn get_next_row_end(content: &[String], row: usize) -> Option<usize> {
 
 /// 获取下一行的行首位置（总是 0）
 /// 返回 None 表示没有下一行
-pub fn get_next_row_start(content: &[String], row: usize) -> Option<usize> {
+pub fn get_next_row_start(content: &Rope, row: usize) -> Option<usize> {
     if has_next_row(content, row) {
         Some(0)
     } else {
@@ -52,33 +54,66 @@ pub fn get_next_row_start(content: &[String], row: usize) -> Option<usize> {
 }
 
 /// 获取指定行的长度（字符数）
-pub fn get_line_len(content: &[String], row: usize) -> usize {
-    if row >= content.len() {
+pub fn get_line_len(content: &Rope, row: usize) -> usize {
+    if row >= content.len_lines() {
         return 0;
     }
-    content[row].chars().count()
+    let line = content.line(row);
+    let len = line.len_chars();
+    // Rope::line() includes trailing \n, subtract it
+    if len > 0 && line.char(len - 1) == '\n' {
+        len - 1
+    } else {
+        len
+    }
+}
+
+/// 获取指定行的内容（String），去掉末尾 \n
+pub fn line_content(rope: &Rope, row: usize) -> String {
+    if row >= rope.len_lines() {
+        return String::new();
+    }
+    let line = rope.line(row);
+    let len = line.len_chars();
+    if len > 0 && line.char(len - 1) == '\n' {
+        line.slice(0..len - 1).to_string()
+    } else {
+        line.to_string()
+    }
+}
+
+/// 获取行范围的内容，每行去掉末尾 \n，用 \n 重新拼接
+pub fn lines_content(rope: &Rope, range: std::ops::Range<usize>) -> String {
+    if range.start >= rope.len_lines() {
+        return String::new();
+    }
+    let end = range.end.min(rope.len_lines());
+    (range.start..end).map(|i| line_content(rope, i)).collect::<Vec<_>>().join("\n")
 }
 
 /// 判断指定行是否为空行（完全没有内容）
-pub fn is_line_empty(content: &[String], row: usize) -> bool {
-    if row >= content.len() {
+pub fn is_line_empty(content: &Rope, row: usize) -> bool {
+    if row >= content.len_lines() {
         return false;
     }
-    content[row].is_empty()
+    let line = content.line(row);
+    let len = line.len_chars();
+    // Rope::line() includes \n, so empty line is either 0 chars or just \n
+    len == 0 || (len == 1 && line.char(0) == '\n')
 }
 
 /// 判断指定行是否为空白行（只包含空白字符）
-pub fn is_blank_line(content: &[String], row: usize) -> bool {
-    if row >= content.len() {
+pub fn is_blank_line(content: &Rope, row: usize) -> bool {
+    if row >= content.len_lines() {
         return false;
     }
-    content[row].trim().is_empty()
+    content.line(row).to_string().trim().is_empty()
 }
 
 /// 查找段落起始行
 /// 段落是由空白行分隔的连续非空行
-pub fn find_paragraph_start(content: &[String], row: usize) -> usize {
-    if row >= content.len() {
+pub fn find_paragraph_start(content: &Rope, row: usize) -> usize {
+    if row >= content.len_lines() {
         return 0;
     }
 
@@ -94,13 +129,13 @@ pub fn find_paragraph_start(content: &[String], row: usize) -> usize {
 }
 
 /// 查找段落结束行
-pub fn find_paragraph_end(content: &[String], row: usize) -> usize {
-    if row >= content.len() {
-        return content.len().saturating_sub(1);
+pub fn find_paragraph_end(content: &Rope, row: usize) -> usize {
+    if row >= content.len_lines() {
+        return content.len_lines().saturating_sub(1);
     }
 
     let mut current_row = row;
-    while current_row + 1 < content.len() {
+    while current_row + 1 < content.len_lines() {
         let next_row = current_row + 1;
         if is_blank_line(content, next_row) {
             break;
@@ -113,8 +148,8 @@ pub fn find_paragraph_end(content: &[String], row: usize) -> usize {
 /// 移动到上一个段落开头（Vim 的 [ 命令）
 /// 返回新的 (row, col)，如果无法移动返回 None
 /// 跳转到段落第一行行首，如果已经在段落第一行则跳转到上一个段落第一行
-pub fn move_to_prev_paragraph(content: &[String], row: usize, col: usize) -> Option<(usize, usize)> {
-    if content.is_empty() {
+pub fn move_to_prev_paragraph(content: &Rope, row: usize, col: usize) -> Option<(usize, usize)> {
+    if content.len_lines() == 0 {
         return None;
     }
 
@@ -163,23 +198,23 @@ pub fn move_to_prev_paragraph(content: &[String], row: usize, col: usize) -> Opt
 /// 移动到下一个段落末尾（Vim 的 ] 命令）
 /// 返回新的 (row, col)，如果无法移动返回 None
 /// 跳转到段落最后一行末尾，如果已经在段落最后一行末尾则跳转到下一段
-pub fn move_to_next_paragraph(content: &[String], row: usize, col: usize) -> Option<(usize, usize)> {
-    if content.is_empty() {
+pub fn move_to_next_paragraph(content: &Rope, row: usize, col: usize) -> Option<(usize, usize)> {
+    if content.len_lines() == 0 {
         return None;
     }
 
     // 如果当前在空白行，先跳过空白行找下一个段落
     let mut current_row = row;
     if is_blank_line(content, current_row) {
-        while current_row + 1 < content.len() && is_blank_line(content, current_row) {
+        while current_row + 1 < content.len_lines() && is_blank_line(content, current_row) {
             current_row += 1;
         }
         // 跳过所有连续空白行
-        while current_row < content.len() && is_blank_line(content, current_row) {
+        while current_row < content.len_lines() && is_blank_line(content, current_row) {
             current_row += 1;
         }
-        if current_row >= content.len() {
-            let last_row = content.len().saturating_sub(1);
+        if current_row >= content.len_lines() {
+            let last_row = content.len_lines().saturating_sub(1);
             let last_col = get_line_len(content, last_row);
             return Some((last_row, last_col));
         }
@@ -198,21 +233,21 @@ pub fn move_to_next_paragraph(content: &[String], row: usize, col: usize) -> Opt
 
     if at_para_end {
         // 已经在段落最后一行末尾，去找下一个段落的最后一行末尾
-        if para_end + 1 >= content.len() {
+        if para_end + 1 >= content.len_lines() {
             // 已经是最后段落，保持不变
             return Some((para_end, para_end_col));
         }
         // 跳过空白行找下一个段落
         let mut next_row = para_end + 1;
-        while next_row < content.len() && is_blank_line(content, next_row) {
+        while next_row < content.len_lines() && is_blank_line(content, next_row) {
             next_row += 1;
         }
-        if next_row < content.len() {
+        if next_row < content.len_lines() {
             let next_para_end = find_paragraph_end(content, next_row);
             let next_para_end_col = get_line_len(content, next_para_end);
             Some((next_para_end, next_para_end_col))
         } else {
-            let last_row = content.len().saturating_sub(1);
+            let last_row = content.len_lines().saturating_sub(1);
             let last_col = get_line_len(content, last_row);
             Some((last_row, last_col))
         }
@@ -226,8 +261,8 @@ pub fn move_to_next_paragraph(content: &[String], row: usize, col: usize) -> Opt
 mod tests {
     use super::*;
 
-    fn create_test_content(lines: &[&str]) -> Vec<String> {
-        lines.iter().map(|s| s.to_string()).collect()
+    fn create_test_content(lines: &[&str]) -> Rope {
+        lines.join("\n").into()
     }
 
     #[test]
@@ -251,6 +286,11 @@ mod tests {
     #[test]
     fn test_get_prev_row_end() {
         let content = create_test_content(&["hello", "world", "test"]);
+        eprintln!("DEBUG: len_lines={}", content.len_lines());
+        for i in 0..content.len_lines() {
+            let line = content.line(i);
+            eprintln!("DEBUG: line {}: '{}' len_chars={} len_bytes={}", i, line, line.len_chars(), line.len_bytes());
+        }
 
         assert_eq!(get_prev_row_end(&content, 0), None);
         assert_eq!(get_prev_row_end(&content, 1), Some(5)); // "hello"

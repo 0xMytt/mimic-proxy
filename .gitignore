@@ -29,6 +29,9 @@ Reference-implementation/
 *.pem
 *.key
 
+# 日志文件
+*.log
+
 # IDE 和编辑器配置
 .claude/
 .vscode/

@@ -1,3 +1,4 @@
+use ropey::Rope;
 use super::chars::{categorize_char, CharCategory};
 use super::range::{line_len, offset_to_pos, pos_to_offset, total_chars_with_newlines, Direction, Range};
 use super::surround;
@@ -8,13 +9,17 @@ pub enum TextObject {
     Inside,
 }
 
+/// Convert Rope to String with \n line endings
+fn rope_to_string(content: &Rope) -> String {
+    content.to_string()
+}
 
 /// 查找光标所在的 HTML/XML 标签范围
 ///
 /// 返回 (start_offset, end_offset)，表示从开始标签到结束标签的完整范围
 /// 如果找不到标签或光标不在标签内，返回 None
-fn find_tag_range(content: &[String], cursor_offset: usize) -> Option<(usize, usize)> {
-    let content_str = content.join("\n");
+fn find_tag_range(content: &Rope, cursor_offset: usize) -> Option<(usize, usize)> {
+    let content_str = rope_to_string(content);
 
     // 将字符偏移转换为字节偏移
     let byte_offset = char_offset_to_byte_offset(&content_str, cursor_offset);
@@ -175,7 +180,7 @@ fn char_offset_to_byte_offset(source: &str, char_offset: usize) -> usize {
 /// - `it`: 选中标签内容（不包含开始标签和结束标签）
 /// - `at`: 选中整个标签（包含开始标签和结束标签）
 pub fn textobject_tag(
-    content: &[String],
+    content: &Rope,
     range: Range,
     textobject: TextObject,
 ) -> Range {
@@ -193,7 +198,7 @@ pub fn textobject_tag(
     };
 
     // 将字节偏移转换为字符偏移
-    let content_str = &content.join("\n");
+    let content_str = &rope_to_string(content);
     let start_char_offset = byte_offset_to_char_offset(content_str, tag_start);
     let end_char_offset = byte_offset_to_char_offset(content_str, tag_end);
 
@@ -216,8 +221,8 @@ pub fn textobject_tag(
 }
 
 /// 查找标签内容区域的范围（不包含开始标签和结束标签）
-fn find_tag_content_range(content: &[String], tag_start: usize, tag_end: usize) -> Option<(usize, usize)> {
-    let content_str = &content.join("\n");
+fn find_tag_content_range(content: &Rope, tag_start: usize, tag_end: usize) -> Option<(usize, usize)> {
+    let content_str = &rope_to_string(content);
 
     // 找到开始标签的结束位置（>）
     let mut pos = tag_start;
@@ -271,7 +276,7 @@ fn find_tag_content_range(content: &[String], tag_start: usize, tag_end: usize) 
 /// - `ip`: 选中段落内容（不包含前后的空白行）
 /// - `ap`: 选中段落内容加上前后的空白行
 pub fn textobject_paragraph(
-    content: &[String],
+    content: &Rope,
     range: Range,
     textobject: TextObject,
 ) -> Range {
@@ -298,7 +303,7 @@ pub fn textobject_paragraph(
         TextObject::Around => {
             // Around 模式：包含前后的空白行
             let before = if start_row > 0 { 1 } else { 0 };
-            let after = if end_row + 1 < content.len() { 1 } else { 0 };
+            let after = if end_row + 1 < content.len_lines() { 1 } else { 0 };
 
             let s = if before > 0 {
                 pos_to_offset(content, start_row.saturating_sub(1), 0)
@@ -327,14 +332,15 @@ fn byte_offset_to_char_offset(source: &str, byte_offset: usize) -> usize {
 
 /// 成对符号文本对象
 
-pub fn content_char(content: &[String], offset: usize) -> Option<char> {
+pub fn content_char(content: &Rope, offset: usize) -> Option<char> {
     let total = total_chars_with_newlines(content);
     if offset >= total {
         return None;
     }
     let mut remaining = offset;
-    for line in content.iter() {
-        let line_len = line.chars().count();
+    for i in 0..content.len_lines() {
+        let line = content.line(i);
+        let line_len = line.len_chars();
         if remaining < line_len {
             return line.chars().nth(remaining);
         }
@@ -350,7 +356,7 @@ pub fn content_char(content: &[String], offset: usize) -> Option<char> {
 
 /// 从 pos 开始按 direction 搜索单词边界
 fn find_word_boundary(
-    content: &[String],
+    content: &Rope,
     mut pos: usize,
     direction: Direction,
     long: bool,
@@ -359,7 +365,7 @@ fn find_word_boundary(
 
     // 调试：输出查找参数
     let (row, col) = offset_to_pos(content, pos);
-    if content.get(row).is_some() {
+    if row < content.len_lines() {
         tracing::debug!("find_word_boundary: row={}, col={}, pos={}, direction={:?}, long={}",
             row, col, pos, direction, long);
     }
@@ -421,7 +427,7 @@ fn find_word_boundary(
 
 /// 单词文本对象
 pub fn textobject_word(
-    content: &[String],
+    content: &Rope,
     range: Range,
     textobject: TextObject,
     long: bool,
@@ -485,7 +491,7 @@ pub fn textobject_word(
 
 /// 成对符号文本对象
 pub fn textobject_pair_surround(
-    content: &[String],
+    content: &Rope,
     range: Range,
     textobject: TextObject,
     ch: char,
@@ -495,7 +501,7 @@ pub fn textobject_pair_surround(
 }
 
 fn textobject_pair_surround_impl(
-    content: &[String],
+    content: &Rope,
     range: Range,
     textobject: TextObject,
     ch: Option<char>,
@@ -530,9 +536,10 @@ fn textobject_pair_surround_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ropey::Rope;
 
-    fn create_test_editor(content: &str) -> Vec<String> {
-        content.lines().map(|s| s.to_string()).collect()
+    fn create_test_editor(content: &str) -> Rope {
+        Rope::from_str(content)
     }
 
     #[test]
